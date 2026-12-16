@@ -132,7 +132,7 @@ FoodUi详情内提供独立餐次字样点击区域，循环午→早→夜→�
 
 0.6.4-beta.13 起，用户点击检测更新时，先读原目录及游客目录。主机不可达或无法核实清单时，改从公开仓库 CYNIC-CREEP/Eat_record 最新正式 Release 读取 update.json。网盘阶段最多 7 秒，检测总时限 15 秒。核对清单摘要、标签及 APK 元数据，只提示较高的正式版本。下载需用户主动点击，交由浏览器处理。离开关于页或应用退到后台后取消等待并作废旧请求。字体仍优先读取游客目录并可回退原目录。
 
-百度管理根为`/baidu/03.工具/24.Personal/2_EatRecord`，游客根为`/24.Personal/2_EatRecord`。游客目录已有五种字体、五份许可、教程及 0.6.4/code227 正式清单。本版与 GitHub 备用通道的验收见 [发布记录](V064_PUBLISH_REPORT.md)。0.6.3的APK、同发布提交源码及资料已同步归档，应用只读和游客完整下载校验见[V063_PUBLISH_REPORT.md](V063_PUBLISH_REPORT.md)。实施清单与设备验收状态见[DISTRIBUTION_MIGRATION_PLAN.md](DISTRIBUTION_MIGRATION_PLAN.md)。
+百度管理根为`/baidu/03.工具/24.Personal/2_EatRecord`，游客根为`/24.Personal/2_EatRecord`。游客目录已有五种字体、五份许可、教程及 0.6.4/code229 正式清单。本版与 GitHub 备用通道的验收见 [发布记录](V064_PUBLISH_REPORT.md)。0.6.3的APK、同发布提交源码及资料已同步归档，应用只读和游客完整下载校验见[V063_PUBLISH_REPORT.md](V063_PUBLISH_REPORT.md)。实施清单与设备验收状态见[DISTRIBUTION_MIGRATION_PLAN.md](DISTRIBUTION_MIGRATION_PLAN.md)。
 
 餐图菜名和营养估算只使用用户配置的HTTPS视觉API，并明确取得上传授权；本地抠图不需要Key。新用户只有配置API或稍后，旧source=offline迁到api且关闭自动识别／照片授权、提升世代并hold旧营养任务，不自动产生API调用。旧营养值及真实来源仍可读，显示为历史基础估算，不冒充API结果。相关模型类、下载器、JNI、参考表、声明及LLM库不再构建或打包。
 
