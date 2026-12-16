@@ -18,6 +18,7 @@ sys.path[:0] = [str(ROOT / "build/deps/vision/python"), str(ROOT / "build/deps/p
 import MNN
 import cv2
 import numpy as np
+from edgetam_prompt import decoder_inputs
 from PIL import Image, ImageDraw, ImageOps
 
 
@@ -65,21 +66,20 @@ def native_resize(pixels, width, height, quantize=False):
 
 def clean(mask):
     # Same byte remap and four-connected island/hole policy as FoodCutoutEngine.
-    mask = np.floor(np.clip(mask, 0, 1) * 255) / 255
-    remap = np.clip((mask - .05) / .8, 0, 1)
-    remap = np.floor(remap * remap * (3 - 2 * remap) * 255 + .5).astype(np.uint8)
-    fg = remap >= 128
+    fg = np.floor(np.clip(mask, 0, 1) * 255) >= 115
+    remap = fg.astype(np.uint8) * 255
+    height, width = fg.shape
     for foreground in (True, False):
         count, labels, stats, _ = cv2.connectedComponentsWithStats((fg == foreground).astype(np.uint8), connectivity=4)
         for index in range(1, count):
             x, y, w, h, area = stats[index]
-            edge = x == 0 or y == 0 or x + w == 512 or y + h == 512
-            if (foreground and area < 512 * 512 // 2000) or (not foreground and not edge and area < 512 * 512 // 100):
+            edge = x == 0 or y == 0 or x + w == width or y + h == height
+            if (foreground and area < fg.size // 2000) or (not foreground and not edge and area < fg.size // 100):
                 remap[labels == index] = 0 if foreground else 255
     return remap
 
 
-def standard_refinement(old, candidates):
+def standard_refinement(old, candidates, check_expansion=None):
     selected, best = None, .7
     count = (old > .5).sum()
     for margin, index, score, alpha in candidates:
@@ -87,7 +87,8 @@ def standard_refinement(old, candidates):
         coverage = (binary & (old > .5)).sum() / count
         area = binary.sum() / count
         if score >= best and coverage >= .94 and 1.12 <= area <= 2.3 and binary.mean() <= .85:
-            selected, best = alpha, score
+            if check_expansion is None or check_expansion(alpha):
+                selected, best = alpha, score
     if selected is None:
         return old
     solid = cv2.boxFilter((selected > .5).astype(np.float32), -1, (5, 5), normalize=True, borderType=cv2.BORDER_CONSTANT)
@@ -165,7 +166,7 @@ def main():
             candidates = []
             for margin in [.04, .08]:
                 expanded = np.clip(box + [-1024 * margin, -1024 * margin, 1024 * margin, 1024 * margin], 0, 1023).reshape(1, 2, 2)
-                result, seconds = mnn(ROOT / "build/deps/vision" / manifest["refiner"]["decoder"]["file"], {**features, "box": expanded})
+                result, seconds = mnn(ROOT / "build/deps/vision" / manifest["refiner"]["decoder"]["file"], decoder_inputs(features, expanded))
                 decoder_seconds += seconds
                 for index, (mask, score) in enumerate(zip(result["masks"][0], result["scores"][0])):
                     alpha = np.clip(resize_float(mask) + .5, 0, 1)
@@ -178,7 +179,7 @@ def main():
         if np.array_equal(baseline, old) and subject["core"]:
             l, t, r, b = subject["bounds"]
             box = np.asarray([l * 2, t * 2, min(1023, (r + 1) * 2), min(1023, (b + 1) * 2)], np.float32).reshape(1, 2, 2)
-            result, focus_seconds = mnn(ROOT / "build/deps/vision" / manifest["refiner"]["decoder"]["file"], {**features, "box": box})
+            result, focus_seconds = mnn(ROOT / "build/deps/vision" / manifest["refiner"]["decoder"]["file"], decoder_inputs(features, box))
             best = .85
             for index, (mask, score) in enumerate(zip(result["masks"][0], result["scores"][0])):
                 alpha = np.clip(resize_float(mask) + .5, 0, 1)

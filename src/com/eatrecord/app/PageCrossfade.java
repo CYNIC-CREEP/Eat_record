@@ -17,6 +17,7 @@ final class PageCrossfade {
     private ProgressListener progressListener;
     private final ViewGroup host;
     private final SettingsContainerTransform container;
+    private enum Motion { PAGE, SETTINGS, SHELF_FAVORITES }
     private Slide image;
     private Choreographer.FrameCallback animationFrame;
     private int paperColor=UiTokens.paper(false);
@@ -33,16 +34,21 @@ final class PageCrossfade {
     boolean retains(View view){return image!=null&&image.outgoing.contains(view);}
     void run(Runnable render,float direction,boolean gentle){run(render,direction,gentle,null);}
     void run(Runnable render,float direction,boolean gentle,ProgressListener progress){
-        run(render,direction,gentle,progress,false);
+        run(render, direction, progress, Motion.PAGE);
     }
-    void runSettings(Runnable render,float direction){run(render,direction,false,null,true);}
+    void runSettings(Runnable render, float direction) {
+        run(render, direction, null, Motion.SETTINGS);
+    }
+    void runShelfFavorites(Runnable render, float direction) {
+        run(render, direction, null, Motion.SHELF_FAVORITES);
+    }
     void runMealContainer(Runnable render,float direction,View source){clearSlide();container.run(render,direction>=0,source,paperColor,paperBackground);}
     void runContainer(Runnable render,float direction,View source,String requestedKey,
             java.util.function.Supplier<NavigationTransitionHistory.Entry> acceptedEntry){
         clearSlide();container.runNavigation(render,direction>=0,source,paperColor,paperBackground,requestedKey,acceptedEntry);
     }
     void setMealContainerVariant(int variant){container.setVariant(variant);}
-    private void run(Runnable render,float direction,boolean gentle,ProgressListener progress,boolean settings){
+    private void run(Runnable render, float direction, ProgressListener progress, Motion motion) {
         boolean animate=ValueAnimator.areAnimatorsEnabled()&&host.isAttachedToWindow()
                 &&host.getWidth()>0&&host.getHeight()>0;
         boolean laidOut=image!=null;
@@ -68,7 +74,7 @@ final class PageCrossfade {
         clear();progressListener=progress;if(progressListener!=null)progressListener.onProgress(0);
         host.animate().cancel();host.setAlpha(1);host.setTranslationX(0);host.setTranslationY(0);host.setScaleX(1);host.setScaleY(1);
         if(animate&&laidOut){
-            image=new Slide(interrupted,direction>=0,paperColor,paperBackground,settings);
+            image=new Slide(interrupted, direction >= 0, paperColor, paperBackground, motion);
             if(interrupted==null&&host.getChildCount()==1){
                 // Retain the real page and give its transparent root a complete
                 // paper surface while it travels alongside the arriving page.
@@ -98,7 +104,8 @@ final class PageCrossfade {
             for(int i=0;i<host.getChildCount();i++){
                 View child=host.getChildAt(i);child.animate().cancel();child.setAlpha(1);incoming.add(child);
                 IncomingSurface surface=new IncomingSurface(child,image);incomingSurfaces.add(surface);surface.install();
-                if(image.settings){surface.blockInput(true);image.collectHeaders(child,image.incomingHeaders);}
+                if (image.settings) surface.blockInput(true);
+                if (image.fade) image.collectHeaders(child, image.incomingHeaders);
             }
         }catch(OutOfMemoryError|RuntimeException unavailable){clear();return;}
         position(0);
@@ -113,7 +120,11 @@ final class PageCrossfade {
             if(!replaced&&!sized){host.requestLayout();host.invalidate();return false;}
             if(host.getViewTreeObserver().isAlive())host.getViewTreeObserver().removeOnPreDrawListener(this);pending=null;
             if(replaced){clear();return true;}
-            if(current.settings||progressListener!=null)current.awaitFirstWindowDraw();
+            if (current.settings) {
+                // These sheets already have display lists. Start from the first measured frame
+                // without two full-window captures or a synchronous hardware layer upload.
+                startAnimator(current);
+            } else if (progressListener != null) current.awaitFirstWindowDraw();
             else{
                 current.prepareLayers(incoming);
                 position(current.progress);
@@ -122,16 +133,22 @@ final class PageCrossfade {
             return true;
         }};host.getViewTreeObserver().addOnPreDrawListener(pending);host.invalidate();
     }
+    static double scaledDurationSeconds(View host, int durationMs) {
+        float scale = 1f;
+        try {
+            scale = android.provider.Settings.Global.getFloat(host.getContext().getContentResolver(),
+                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        } catch (SecurityException ignored) { }
+        return durationMs / 1000d * (Float.isFinite(scale) && scale > 0 ? scale : 1f);
+    }
+
     private void startAnimator(final Slide current){
         if(image!=current)return;
         if(progressListener!=null)progressListener.onReady();
         if(image!=current)return;
-        float durationScale=1f;
-        try{durationScale=android.provider.Settings.Global.getFloat(host.getContext().getContentResolver(),
-                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f);}catch(SecurityException ignored){ }
-        final double durationSeconds=current.durationMs/1000d
-                *(Float.isFinite(durationScale)&&durationScale>0?durationScale:1f);
+        final double durationSeconds = scaledDurationSeconds(host, current.durationMs);
         final AnimationFrameClock clock=new AnimationFrameClock(AnimationFrameClock.MAX_PRESENTED_SECONDS);
+        if (current.settings) clock.start(System.nanoTime());
         animationFrame=new Choreographer.FrameCallback(){
             private double presentedSeconds;
             @Override public void doFrame(long frameTimeNanos){
@@ -188,10 +205,10 @@ final class PageCrossfade {
             // Native disappearing children draw above incoming roots. Move the
             // opaque pages by the same full span so their edges meet instead of
             // blending two moving sets of text in the same pixels.
-            child.setAlpha(image.alphas.get(i)*(image.settings?SettingsTransitionMath.outgoingAlpha(progress):1));
+            child.setAlpha(image.alphas.get(i)*(image.fade ? SettingsTransitionMath.outgoingAlpha(progress) : 1));
         }
-        for(View child:incoming){child.setTranslationX(direction*travel*(1-movement));child.setAlpha(image.settings?SettingsTransitionMath.incomingAlpha(progress):1);}
-        if(image.settings){
+        for(View child:incoming){child.setTranslationX(direction*travel*(1-movement));child.setAlpha(image.fade ? SettingsTransitionMath.incomingAlpha(progress) : 1);}
+        if (image.fade) {
             for(HeaderState header:image.outgoingHeaders)header.apply(SettingsTransitionMath.outgoingHeader(progress));
             for(HeaderState header:image.incomingHeaders)header.apply(SettingsTransitionMath.incomingHeader(progress));
         }
@@ -228,7 +245,10 @@ final class PageCrossfade {
         void restore(){view.setAlpha(alpha);}
     }
     private final class Slide {
-        Bitmap bitmap;final boolean forward,settings;float progress;final float travel;
+        Bitmap bitmap;
+        final boolean forward, settings, fade;
+        float progress;
+        final float travel;
         final int durationMs;
         final TimeInterpolator positionEase;
         final int color,width=host.getWidth(),height=host.getHeight();final Drawable background;
@@ -241,18 +261,29 @@ final class PageCrossfade {
         ViewTreeObserver firstDrawObserver;
         ViewTreeObserver.OnDrawListener firstDrawListener;
         Runnable afterFirstDraw,startAfterLayers;
-        Slide(Bitmap bitmap,boolean forward,int color,Drawable background,boolean settings){
-            this.bitmap=bitmap;this.forward=settings&&host.getLayoutDirection()==View.LAYOUT_DIRECTION_RTL?!forward:forward;this.color=color;this.background=background;this.settings=settings;
-            travel=host.getWidth()*(settings?SettingsTransitionMath.TRAVEL:1);
-            durationMs=settings?SettingsTransitionMath.DURATION_MS:UiTokens.PAGE_FLOW_MS;positionEase=settings?SettingsTransitionMath::ease:UiTokens.motionEasePage();
+        Slide(Bitmap bitmap, boolean forward, int color, Drawable background, Motion motion) {
+            this.bitmap = bitmap;
+            this.color = color;
+            this.background = background;
+            // Both list routes use live views. Only short settings transitions fade text.
+            settings = motion != Motion.PAGE;
+            fade = motion == Motion.SETTINGS;
+            this.forward = settings && host.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? !forward : forward;
+            travel = width * (fade ? SettingsTransitionMath.TRAVEL : 1f);
+            durationMs = fade ? SettingsTransitionMath.DURATION_MS : UiTokens.PAGE_FLOW_MS;
+            positionEase = fade ? SettingsTransitionMath::ease : UiTokens.motionEasePage();
         }
         void adopt(View child){
             child.animate().cancel();outgoing.add(child);origins.add(child.getTranslationX());alphas.add(child.getAlpha());
             accessibility.add(child.getImportantForAccessibility());focusPolicies.add(child instanceof ViewGroup?((ViewGroup)child).getDescendantFocusability():0);
             if(settings){child.clearFocus();child.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);if(child instanceof ViewGroup)((ViewGroup)child).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);}
-            if(settings)collectHeaders(child,outgoingHeaders);
+            if (fade) collectHeaders(child, outgoingHeaders);
         }
         void collectHeaders(View view,ArrayList<HeaderState> target){
+            if (view instanceof RootPagePager) {
+                collectHeaders(((RootPagePager) view).selectedPage(), target);
+                return;
+            }
             // Reuse the existing header marker; no business View duplication or layout changes.
             if("sticky_paper_header".equals(view.getTag())){target.add(new HeaderState(view));return;}
             if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)collectHeaders(group.getChildAt(i),target);}
@@ -357,10 +388,13 @@ final class PageCrossfade {
             accessibility=view.getImportantForAccessibility();focusPolicy=view instanceof ViewGroup?((ViewGroup)view).getDescendantFocusability():0;
         }
         void install(){
+            // A stationary sheet of paper already spans the live list transitions.
+            if (surface.slide.settings) return;
             view.setBackground(surface);view.setPadding(left,top,right,bottom);surface.attachOriginal();
         }
         void restore(){
             blockInput(false);
+            if (surface.slide.settings) return;
             boolean owns=view.getBackground()==surface;surface.releaseOriginal(owns);
             if(owns){
                 int l=view.getPaddingLeft(),t=view.getPaddingTop(),r=view.getPaddingRight(),b=view.getPaddingBottom();

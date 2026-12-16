@@ -74,7 +74,7 @@ public final class FoodAnalysisJobService extends JobService {
             JSONArray queue=jobs(p),next=new JSONArray();boolean changed=false;
             for(int i=0;i<queue.length();i++){
                 JSONObject job=queue.optJSONObject(i);if(job==null)continue;
-                if(job.optBoolean("cutoutOnly")){next.put(job);continue;}
+                if(job.optBoolean("cutoutOnly")||job.optBoolean("attachmentOnly")){next.put(job);continue;}
                 cancel.add(job.optString("analysisId"));
                 JSONObject record=drafts.optJSONObject(job.optString("source"));
                 JSONObject item=record==null?NutritionStore.find(NutritionStore.meal(days,job.optString("date"),job.optString("meal")),job.optString("id")):record.optJSONObject("item");
@@ -144,13 +144,24 @@ public final class FoodAnalysisJobService extends JobService {
     }
     /** Stage a new import without adding anything to the diary until the user confirms. */
     public static boolean enqueueDraft(Context c, String date, String key, String source, boolean force) {
+        return enqueueDraft(c, date, key, source, force, "", "");
+    }
+
+    static boolean enqueueDraft(Context c, String date, String key, String source, boolean force,
+                                String foodId, String reference) {
         if (!NutritionStore.safeName(source) || !FoodDraftStore.validTarget(date, key)) return false;
         synchronized (NutritionStore.LOCK) {
             SharedPreferences p = c.getSharedPreferences(NutritionStore.PREFS, 0);
             JSONObject drafts = FoodDraftStore.read(p), oldRecord = drafts.optJSONObject(source);
             JSONObject old = oldRecord == null ? null : oldRecord.optJSONObject("item");
+            JSONObject days = NutritionStore.read(p, NutritionStore.DAYS);
+            boolean grouped = !foodId.isEmpty(), review = !reference.isEmpty();
+            JSONObject target = grouped ? NutritionStore.find(
+                    NutritionStore.meal(days, date, FoodPhotos.mealFor(days, date, foodId)), foodId) : null;
+            JSONObject angle = review ? FoodPhotos.angle(target, reference) : null;
+            if (grouped && target == null || review && angle == null) return false;
             // A retry of a saved record must use enqueue, never convert that record into an owned draft.
-            if (FoodDraftStore.references(NutritionStore.read(p, NutritionStore.DAYS), source)
+            if (FoodDraftStore.references(days, source)
                 || FoodDraftStore.references(NutritionStore.read(p, NutritionStore.PROFILE), source)) return false;
             try {
                 String hash = FoodCutoutEngine.hash(new File(c.getFilesDir(), source));
@@ -166,6 +177,14 @@ public final class FoodAnalysisJobService extends JobService {
                     .put("date", date).put("meal", key).put("item", item)
                     .put("ownedSource", oldRecord != null ? oldRecord.optBoolean("ownedSource")
                         : source.startsWith("meal_") || source.startsWith("draft_") || source.startsWith("sticker_"));
+                if (review) {
+                    record.put(FoodPhotos.REVIEW_FOR, foodId).put(FoodPhotos.REFERENCE, reference)
+                            .put(FoodPhotos.BASE_ANALYSIS, target.optString("analysisId"));
+                    item.put("cutoutFile", angle.optString("cutoutFile"))
+                            .put("displayRotation", NutritionStore.displayRotation(angle))
+                            .put("dishNameHint", FoodSavedPhotoPolicy.correctedName(target))
+                            .put("dishNameUserEdited", target.optBoolean("dishNameUserEdited"));
+                } else if (grouped) record.put(FoodPhotos.ADD_TO, foodId);
                 drafts.put(source, record);
                 JSONArray queue = jobs(p), next = new JSONArray();
                 for (int i = 0; i < queue.length(); i++) {
@@ -174,7 +193,8 @@ public final class FoodAnalysisJobService extends JobService {
                 }
                 next.put(new JSONObject().put("id", id).put("analysisId", analysisId)
                     .put("epoch", p.getLong("food_jobs_epoch", 0)).put("date", date).put("meal", key)
-                    .put("source", source).put("hash", hash).put("attempts", 0).put("cutoutDone", false).put("draft", true)
+                    .put("source", source).put("hash", hash).put("attempts", 0).put("cutoutDone", review).put("draft", true)
+                    .put("attachmentOnly", grouped && !review).put("nutritionOnly", review)
                     .put("interactive",true).put("enqueuedAt",System.currentTimeMillis()).put("dishNameHint",item.optString("dishNameHint")));
                 if (!p.edit().putString(FoodDraftStore.KEY, drafts.toString()).putString(QUEUE, next.toString()).commit()) return false;
             } catch (Exception ignored) { return false; }
@@ -217,6 +237,25 @@ public final class FoodAnalysisJobService extends JobService {
     }
     public static boolean enqueueNutrition(Context c,String date,String key,String source,String id){
         return enqueueOperation(c,date,key,source,false,id);
+    }
+
+    static boolean cutoutEditCurrent(Context context,String date,String key,String source,JSONObject expected) {
+        synchronized (NutritionStore.LOCK) {
+            SharedPreferences prefs=context.getSharedPreferences(NutritionStore.PREFS,0);
+            JSONObject draft=FoodDraftStore.read(prefs).optJSONObject(source);
+            JSONObject latest;
+            if(draft!=null) {
+                if(!date.equals(draft.optString("date"))||!key.equals(draft.optString("meal")))return false;
+                latest=draft.optJSONObject("item");
+            } else {
+                latest=FoodSavedPhotoPolicy.sourceItem(NutritionStore.meal(NutritionStore.read(prefs,NutritionStore.DAYS),
+                        date,key),source,expected.optString("id"));
+            }
+            return latest!=null&&expected.optString("id").equals(latest.optString("id"))
+                    &&expected.optString("cutoutFile").equals(latest.optString("cutoutFile"))
+                    &&expected.optString("cutoutRequestId").equals(latest.optString("cutoutRequestId"))
+                    &&expected.optLong("cutoutEditedAt")==latest.optLong("cutoutEditedAt");
+        }
     }
 
     /** A manual mask edit merges only image metadata into the latest record, never a UI snapshot. */
@@ -466,12 +505,7 @@ public final class FoodAnalysisJobService extends JobService {
                     Bitmap source=null, cutout=null;
                     String file="food_cutout_"+job.getString("analysisId")+".png";
                     try {
-                        BitmapFactory.Options opts=new BitmapFactory.Options(); opts.inSampleSize=1;
-                        BitmapFactory.Options bounds=new BitmapFactory.Options(); bounds.inJustDecodeBounds=true;
-                        BitmapFactory.decodeFile(photo.getAbsolutePath(),bounds);
-                        while(Math.max(bounds.outWidth,bounds.outHeight)/opts.inSampleSize>2048)opts.inSampleSize*=2;
-                        opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
-                        source=BitmapFactory.decodeFile(photo.getAbsolutePath(),opts);
+                        source=FoodImageIO.decode(photo,FoodImageIO.CUTOUT_EDGE);
                         if(source!=null)cutout=FoodCutoutEngine.create(this,source);
                         if(cutout==null)throw new IOException("Empty mask");
                         if(!stopped && current(job)) {
@@ -492,13 +526,17 @@ public final class FoodAnalysisJobService extends JobService {
                         if(job.optBoolean("cutoutOnly"))failure.put("cutoutStatus","needs_retry");update(job,failure);
                     } finally { if(cutout!=null)cutout.recycle(); if(source!=null)source.recycle(); }
                     if(stopped)return true;
+                    if(job.optBoolean("attachmentOnly")){
+                        update(job,new JSONObject().put("analysisStatus","photo_ready"));
+                        remove(job);continue;
+                    }
                     if(job.optBoolean("cutoutOnly")){remove(job);continue;} // Never fall through to the cloud phase.
                     job.put("cutoutDone",true); replaceJob(job);
                     update(job,new JSONObject().put("analysisStatus","pending"));
                     continue;
                 }
                 if(stopped)return true;
-                if(job.optBoolean("cutoutOnly")){remove(job);continue;}
+                if(job.optBoolean("cutoutOnly")||job.optBoolean("attachmentOnly")){remove(job);continue;}
                 // Waiting/retry jobs are visited once per drain, retaining scheduler backoff.
                 deferred.add(job.optString("analysisId"));
                 profile=PrivateProfileStore.read(this);

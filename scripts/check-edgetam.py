@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT / "build/deps/vision/python"))
 import MNN
 import numpy as np
 import onnxruntime as ort
+from edgetam_prompt import decoder_inputs
 from PIL import Image, ImageDraw, ImageOps
 
 def mnn(path, inputs):
@@ -58,8 +59,8 @@ box=np.array([xx.min(),yy.min(),xx.max()+1,yy.max()+1], dtype=np.float32)*2
 reports=[]; selected=None; best=-1
 for margin in [0,.04,.08]:
     expanded=np.clip(box+np.array([-1,-1,1,1],dtype=np.float32)*1024*margin,0,1023).reshape(1,2,2)
-    inputs={**features,"box":expanded}
-    reference=decoder.run(None,{**ort_features,"box":expanded})
+    inputs=decoder_inputs(features,expanded)
+    reference=decoder.run(None,decoder_inputs(ort_features,expanded))
     values, seconds=mnn(models / "decoder.mnn",inputs)
     masks=values["masks"][0]; scores=values["scores"][0]
     for i,(mask,score) in enumerate(zip(masks,scores)):

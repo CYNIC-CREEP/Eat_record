@@ -17,13 +17,15 @@ public final class FoodCutoutEngine {
     public static synchronized String lastModel() { return lastModel; }
     public static synchronized boolean wasFallback() { return lastFallback; }
     private static native boolean loadCutoutModel(String modelPath, int mode);
-    private static native Bitmap cutoutFood(Bitmap bitmap, int qualityMode);
-    private static native Bitmap refineFood(Bitmap bitmap, Bitmap baseline, String encoderPath, String decoderPath);
+    private static native Bitmap cutoutFood(Bitmap bitmap, boolean[] heldSubject);
+    private static native Bitmap refineFood(Bitmap bitmap, Bitmap baseline, String encoderPath, String decoderPath, boolean heldSubject);
+    private static native Bitmap selectFood(Bitmap bitmap, Bitmap baseline, String encoderPath, String decoderPath,
+                                           float left, float top, float right, float bottom);
     private static native boolean usedFocusedRefinement();
     private static native void releaseCutoutModel();
     public static synchronized Bitmap create(Context context, Bitmap source) throws Exception {
         lastBounds = null; lastModel = ""; lastFallback = false;
-        if (!loaded) { System.loadLibrary("MNN"); System.loadLibrary("eatvision"); loaded = true; }
+        ensureNativeLoaded();
         ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         if (manager != null) manager.getMemoryInfo(memory);
@@ -42,6 +44,50 @@ public final class FoodCutoutEngine {
             throw e;
         } finally { releaseCutoutModel(); }
     }
+    private static void ensureNativeLoaded() {
+        if (loaded) return;
+        System.loadLibrary("MNN");
+        System.loadLibrary("eatvision");
+        loaded = true;
+    }
+
+    /** The caller owns source/mask snapshots and accepts the result only for its current editor. */
+    static synchronized Bitmap select(Context context, Bitmap source, Bitmap baseline, RectF box) throws Exception {
+        if (box.width() < .02f || box.height() < .02f || box.left < 0 || box.top < 0
+                || box.right > 1 || box.bottom > 1) throw new IOException("请框住完整的食物和盘碗");
+        ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        if (manager != null) {
+            manager.getMemoryInfo(memory);
+            if (memory.lowMemory || memory.availMem < 850L * 1024 * 1024) {
+                throw new IOException("当前可用内存不足，请稍后重试或使用画笔修整");
+            }
+        }
+        ensureNativeLoaded();
+        JSONObject manifest;
+        try (InputStream input = context.getAssets().open("models/model_manifest.json")) {
+            manifest = new JSONObject(FoodAnalysisClient.readLimited(input, 16384));
+        }
+        JSONObject refiner = manifest.getJSONObject("refiner");
+        File encoder = modelFile(context, refiner.getJSONObject("encoder"));
+        File decoder = modelFile(context, refiner.getJSONObject("decoder"));
+        Bitmap selected = selectFood(source, baseline, encoder.getAbsolutePath(), decoder.getAbsolutePath(),
+                box.left, box.top, box.right, box.bottom);
+        if (selected == null) throw new IOException("暂未找到清晰主体，请调整框选范围");
+        try {
+            if (!selected.isMutable()) {
+                Bitmap mutable = selected.copy(Bitmap.Config.ARGB_8888, true);
+                selected.recycle();
+                selected = mutable;
+                if (selected == null) throw new OutOfMemoryError();
+            }
+            cleanMask(selected);
+            return selected;
+        } catch (RuntimeException | OutOfMemoryError failure) {
+            if (selected != null && !selected.isRecycled()) selected.recycle();
+            throw failure;
+        }
+    }
     private static Bitmap infer(Context c, Bitmap source, boolean small) throws Exception {
         JSONObject manifest;
         try (InputStream in = c.getAssets().open("models/model_manifest.json")) {
@@ -52,12 +98,13 @@ public final class FoodCutoutEngine {
         if (!loadCutoutModel(file.getAbsolutePath(), small ? 0 : 1)) {
             throw new IOException("本地抠图暂不可用");
         }
-        float ratio = Math.min(1, 1024f / Math.max(source.getWidth(), source.getHeight()));
-        Bitmap input = Bitmap.createScaledBitmap(source, Math.max(1, Math.round(source.getWidth()*ratio)), Math.max(1, Math.round(source.getHeight()*ratio)), true);
+        Bitmap input = FoodImageIO.fit(source, FoodImageIO.EDITOR_EDGE);
         Bitmap mask = null;
         boolean refined = false, focused = false;
         try {
-            mask = cutoutFood(input, small ? 0 : 1);
+            boolean[] heldSubject = new boolean[1];
+            mask = cutoutFood(input, heldSubject);
+            focused = heldSubject[0];
             if (mask == null) throw new IOException("没有找到清晰的主体");
             releaseCutoutModel();
             if (!small && manifest.has("refiner")) {
@@ -69,7 +116,7 @@ public final class FoodCutoutEngine {
                         JSONObject refiner=manifest.getJSONObject("refiner");
                         File encoder=modelFile(c,refiner.getJSONObject("encoder"));
                         File decoder=modelFile(c,refiner.getJSONObject("decoder"));
-                        Bitmap enclosing=refineFood(input,mask,encoder.getAbsolutePath(),decoder.getAbsolutePath());
+                        Bitmap enclosing=refineFood(input,mask,encoder.getAbsolutePath(),decoder.getAbsolutePath(),heldSubject[0]);
                         if(enclosing!=null){mask.recycle();mask=enclosing;refined=true;focused=usedFocusedRefinement();}
                     } catch(Exception | OutOfMemoryError ignored) {
                         // The validated baseline remains usable if this optional stage fails.
@@ -82,19 +129,18 @@ public final class FoodCutoutEngine {
                 if (mask == null) throw new IOException("无法创建蒙版");
             }
             cleanMask(mask);
-            Bitmap result = Bitmap.createBitmap(input.getWidth(), input.getHeight(), Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(result); canvas.drawBitmap(input, 0, 0, null);
-            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-            paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
-            canvas.drawBitmap(mask, null, new Rect(0, 0, result.getWidth(), result.getHeight()), paint);
-            Bitmap trimmed;
-            try { trimmed = trim(result); }
-            catch (Exception e) { result.recycle(); throw e; }
-            if (trimmed != result) result.recycle();
+            if (heldSubject[0]) {
+                Bitmap contour = heldContour(mask);
+                mask.recycle();
+                mask = contour;
+            }
+            FoodCutoutImage.Cropped output = FoodCutoutImage.render(small ? input : source, mask,
+                    input.getWidth(), input.getHeight(), true);
+            lastBounds = output.bounds;
             lastModel = small ? "U²-NetP FP16 · 320" : refined ? "IS-Net + EdgeTAM FP16 · 1024" : "IS-Net FP16 · 512";
             if(focused)lastModel += " · 主体聚焦";
             lastFallback = small;
-            return trimmed;
+            return output.bitmap;
         } finally { if (mask != null) mask.recycle(); if (input != source) input.recycle(); releaseCutoutModel(); }
     }
     private static File modelFile(Context c, JSONObject model) throws Exception {
@@ -112,19 +158,24 @@ public final class FoodCutoutEngine {
         }
         return file;
     }
-    /** Remove tiny islands and fill enclosed small holes without hardening antialiased edges. */
+    // Snap a locally smoothed contour back to a binary matte at double
+    // resolution. This is limited to compact objects, never fine utensils.
+    private static Bitmap heldContour(Bitmap mask) {
+        int w = mask.getWidth(), h = mask.getHeight();
+        int[] pixels = new int[w * h];
+        mask.getPixels(pixels, 0, w, 0, 0, w, h);
+        // DST_IN must read transparent source pixels as well. An ALPHA_8
+        // bitmap can act as coverage and leave the destination untouched.
+        return Bitmap.createBitmap(FoodMaskCleanup.heldContour(pixels, w, h), w * 2, h * 2, Bitmap.Config.ARGB_8888);
+    }
+
+    /** Classify model scores before removing tiny islands and filling small holes. */
     private static void cleanMask(Bitmap mask) {
         int w = mask.getWidth(), h = mask.getHeight(), n = w*h;
         int[] pixels = new int[n], queue = new int[n]; boolean[] visited = new boolean[n];
         int[] neighbors = new int[4];
         mask.getPixels(pixels, 0, w, 0, 0, w, h);
-        // A saliency score is not physical transparency. Keep confident subject
-        // interiors opaque while retaining a short, smooth antialiased boundary.
-        for (int i = 0; i < n; i++) {
-            float alpha = Math.max(0, Math.min(1, (Color.alpha(pixels[i]) / 255f - .05f) / .8f));
-            alpha = alpha * alpha * (3 - 2 * alpha);
-            pixels[i] = (Math.round(alpha * 255) << 24) | 0x00ffffff;
-        }
+        FoodMaskCleanup.classifyScores(pixels);
         for (int seed = 0; seed < n; seed++) {
             if (visited[seed]) continue;
             boolean foreground = Color.alpha(pixels[seed]) >= 128, edge = false;
@@ -143,19 +194,8 @@ public final class FoodCutoutEngine {
             if ((foreground && tail < n/2000) || (!foreground && !edge && tail < n/100))
                 for (int i = 0; i < tail; i++) pixels[queue[i]] = foreground ? 0x00ffffff : 0xffffffff;
         }
+        FoodMaskCleanup.removeIslands(pixels, w, h);
         mask.setPixels(pixels, 0, w, 0, 0, w, h);
-    }
-    static Bitmap trim(Bitmap bitmap) throws IOException {
-        int w=bitmap.getWidth(), h=bitmap.getHeight(), left=w, top=h, right=-1, bottom=-1, count=0;
-        int[] row = new int[w];
-        for (int y=0;y<h;y++) {
-            bitmap.getPixels(row,0,w,0,y,w,1);
-            for (int x=0;x<w;x++) if (Color.alpha(row[x]) > 24) { left=Math.min(left,x); right=Math.max(right,x); top=Math.min(top,y); bottom=Math.max(bottom,y); count++; }
-        }
-        if (right < left || count < w*h/100) throw new IOException("主体不清晰，已保留原照片");
-        left=Math.max(0,left-8); top=Math.max(0,top-8); right=Math.min(w-1,right+8); bottom=Math.min(h-1,bottom+8);
-        lastBounds = new Rect(left, top, right + 1, bottom + 1);
-        return Bitmap.createBitmap(bitmap,left,top,right-left+1,bottom-top+1);
     }
     public static String hash(File file) throws Exception {
         MessageDigest digest=MessageDigest.getInstance("SHA-256");

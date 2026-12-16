@@ -11,6 +11,14 @@ final class AppDownloadClient {
     static final String GUEST_ROOT="/24.Personal/2_EatRecord";
     private static final String GUEST_MOUNT="/baidu/03.工具/24.Personal/2_EatRecord";
     private String token="";
+    private final int connectTimeout, readTimeout;
+
+    AppDownloadClient() { this(12000, 15000); }
+
+    AppDownloadClient(int connectTimeout, int readTimeout) {
+        this.connectTimeout = connectTimeout;
+        this.readTimeout = readTimeout;
+    }
 
     static String path(String requested)throws IOException{
         String value=requested==null?"":requested.trim();
@@ -84,10 +92,11 @@ final class AppDownloadClient {
         return result;
     }
     private JSONObject post(String endpoint,JSONObject body,String authorization)throws Exception{
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         HttpURLConnection connection=(HttpURLConnection)new URL(BASE+endpoint).openConnection();
         try{
             connection.setRequestMethod("POST");connection.setDoOutput(true);connection.setUseCaches(false);
-            connection.setConnectTimeout(12000);connection.setReadTimeout(15000);connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(connectTimeout);connection.setReadTimeout(readTimeout);connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Content-Type","application/json; charset=UTF-8");
             if(!authorization.isEmpty())connection.setRequestProperty("Authorization",authorization);
             byte[] bytes=body.toString().getBytes("UTF-8");connection.setFixedLengthStreamingMode(bytes.length);
@@ -97,7 +106,11 @@ final class AppDownloadClient {
             if(code<200||code>=300)throw new IOException("下载服务连接失败（HTTP "+code+"）");
             try(InputStream in=connection.getInputStream()){
                 ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int count;
-                while((count=in.read(buffer))!=-1){if(out.size()+count>1048576)throw new IOException("下载服务返回过大");out.write(buffer,0,count);}
+                while((count=in.read(buffer))!=-1){
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                    if(out.size()+count>1048576)throw new IOException("下载服务返回过大");
+                    out.write(buffer,0,count);
+                }
                 return new JSONObject(new String(out.toByteArray(),"UTF-8"));
             }
         }finally{connection.disconnect();}

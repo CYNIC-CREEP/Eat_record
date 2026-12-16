@@ -1,6 +1,8 @@
 package com.eatrecord.app;
 
 import org.json.JSONObject;
+import org.json.JSONTokener;
+import java.util.Map;
 
 /** Latest-value text merge. The caller supplies the same lock used by all diary writers. */
 final class MealTextSave {
@@ -30,17 +32,36 @@ final class MealTextSave {
             try {
                 if (store.restoring()) return failed();
                 String original = store.read();
-                JSONObject latest = new JSONObject(original);
-                JSONObject day = latest.optJSONObject(date);
+                Map<String, int[]> spans = DiaryJson.valueSpans(original);
+                JSONObject latest = null;
+                JSONObject day = null;
+                if (spans == null) {
+                    // Older imported JSON accepted by JSONObject may use nonstandard quoting.
+                    latest = new JSONObject(original);
+                    day = latest.optJSONObject(date);
+                } else {
+                    int[] range = spans.get(date);
+                    if (range != null) {
+                        Object parsed = new JSONTokener(original.substring(range[0], range[1])).nextValue();
+                        if (parsed instanceof JSONObject) day = (JSONObject) parsed;
+                    }
+                }
                 JSONObject current = day == null ? null : day.optJSONObject(key);
-                if (current == null && value.isEmpty()) return new Result(true, latest, original);
+                if (current == null && value.isEmpty()) return new Result(true, new JSONObject(original), original);
                 JSONObject updated = inline ? ManualMealText.updatedInlineMeal(current, value)
                         : ManualMealText.updatedMeal(current, value);
                 if (updated == null) return failed();
                 if (day == null) day = new JSONObject();
                 day.put(key, updated);
-                latest.put(date, day);
-                String raw = latest.toString();
+                final String raw;
+                if (spans == null) {
+                    latest.put(date, day);
+                    raw = latest.toString();
+                } else {
+                    raw = DiaryJson.replaceDay(original, date, day, spans);
+                    // Validate the result before persistence and supply the established UI snapshot.
+                    latest = new JSONObject(raw);
+                }
                 // Always retry the durable write. A failed SharedPreferences commit may already
                 // have published its intended value to memory.
                 return store.write(raw) ? new Result(true, latest, raw) : failed();

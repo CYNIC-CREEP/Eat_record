@@ -31,9 +31,9 @@
 
 - JVM测试、build.ps1 -NoUpload、git diff --check及APK检查通过。模型、字体、双ARM原生依赖、许可、包体预算与Compose固定运行库摘要通过检查。
 - 最终普通包在独立EatRecordComposeV063QA／emulator-5588通过底栏与菜单操作检查。已安装APK的完整摘要与正式附件一致，崩溃缓冲为空，字体与动画设置保持初始值，测试结束关闭本轮启动的模拟器。
-- 前序七项优化和Beta10设备专项见[V063_BETA10_REPORT.md](V063_BETA10_REPORT.md)。本轮验证使用独立模拟器，魅族21的实机动画观感由用户安装复核，软件模拟器可能出现长帧。
+- 前序七项优化和Beta10设备专项见[V063_BETA10_REPORT.md](V063_BETA10_REPORT.md)。Codex设备检查使用独立模拟器，软件模拟器可能出现长帧。2026-11-17用户确认已自行完成魅族21正式包验证，真机验收完成。
 - 构建输入快照与发布源码一致。源码压缩包共325个条目，签名文件、本机凭据、浏览器会话、构建缓存、用户数据及QA产物已排除，并完成已知凭据字节检查。
 
 本机执行证据保存在build/publish063，包括artifacts.json、github-release.json、pan-primary-stage.json、pan-primary-final.json、pan-baidu-stage.json、pan-baidu-final.json及设备、构建、JVM和验包记录。该目录属于本机生成物，公开验证结果以本文列出的产物、路径和摘要为准。
 
-发布完成后尝试清理本轮回下载分段和临时副本，自动审批以blocked by policy拒绝删除。临时文件仍在build/publish063，普通APK的两个同字节本地文件名也仍存在，清理状态见本机cleanup.json。
+本轮回下载分段、GitHub校验副本、网络探测文件和重复本地-debug.apk已按复核清单清理，共4731个文件、1716766188 bytes（1.599 GiB）。正式APK、源码ZIP、SHA清单、签名及构建／发布记录的保护检查通过，清理结果见build/publish063/cleanup.json。

@@ -54,17 +54,16 @@ public final class NotebookMediaEntries {
             for (int i = 0; foods != null && i < foods.length(); i++) {
                 JSONObject food = foods.optJSONObject(i);
                 if (food == null) continue;
-                String source = safeFile(food.optString("sourcePhoto"));
-                String cutout = safeFile(food.optString("cutoutFile"));
+                JSONObject cover = FoodPhotos.cover(food);
+                String source = safeFile(cover.optString("sourcePhoto"));
+                String cutout = safeFile(cover.optString("cutoutFile"));
                 boolean sticker = !cutout.isEmpty();
                 String display = sticker ? cutout : (includePhotos ? source : "");
-                if (display.isEmpty()) continue;
-                if (represented.add(display)) {
+                if (!display.isEmpty() && !represented.contains(display)) {
                     entries.add(new Entry(mealKey, display, sticker ? source : "", sticker,
-                            food.optInt("displayRotation", 0)));
+                            cover.optInt("displayRotation", 0)));
                 }
-                // Keep the original addressable for edit/retry, but not as another visible image.
-                if (!source.isEmpty()) represented.add(source);
+                represented.addAll(FoodPhotos.media(food));
             }
             addLegacy(entries, represented, mealKey, meal.optJSONArray("stickers"), true);
             if (includePhotos) addLegacy(entries, represented, mealKey, meal.optJSONArray("photos"), false);

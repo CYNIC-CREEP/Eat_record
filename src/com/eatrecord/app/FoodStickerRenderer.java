@@ -45,11 +45,14 @@ public final class FoodStickerRenderer {
         float edge=radius+Math.max(4,radius*.65f),stroke=Math.max(2,radius*.23f);
         int padding=outer?(int)Math.ceil(edge+stroke+3):radius+3;
         int w=cutout.getWidth()+padding*2,h=cutout.getHeight()+padding*2,n=w*h;
-        int[] colors=new int[n],distance=new int[n],row=new int[cutout.getWidth()];
+        int[] colors=new int[n],distance=new int[n];
+        int imageWidth=cutout.getWidth(),imageHeight=cutout.getHeight();
+        int[] pixels=new int[imageWidth*imageHeight];
+        cutout.getPixels(pixels,0,imageWidth,0,0,imageWidth,imageHeight);
+        boolean cleaned=FoodMaskCleanup.removeIslands(pixels,imageWidth,imageHeight);
         Arrays.fill(distance,1000000);
-        for(int y=0;y<cutout.getHeight();y++){
-            cutout.getPixels(row,0,row.length,0,y,row.length,1);
-            for(int x=0;x<row.length;x++)if(Color.alpha(row[x])>24)distance[(y+padding)*w+x+padding]=0;
+        for(int y=0;y<imageHeight;y++){
+            for(int x=0;x<imageWidth;x++)if((pixels[y*imageWidth+x]>>>24)>24)distance[(y+padding)*w+x+padding]=0;
         }
         for(int y=0;y<h;y++)for(int x=0;x<w;x++){
             int at=y*w+x,d=distance[at];
@@ -65,7 +68,7 @@ public final class FoodStickerRenderer {
             int alpha=Math.max(0,Math.min(255,(radius*3+3-d)*255/3));
             colors[at]=(alpha<<24)|0x00ffffff;
         }
-        Bitmap result=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        Bitmap result=FoodImageIO.colorBitmap(cutout,w,h);
         result.setPixels(colors,0,w,0,0,w,h);
         Canvas canvas=new Canvas(result);
         if(outer){
@@ -78,6 +81,22 @@ public final class FoodStickerRenderer {
         }
         Paint subject=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         if(outlineOnly)subject.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
+        if(cleaned&&!outlineOnly){
+            // Clip only the rejected pixels. Draw the original bitmap to preserve its color space.
+            Path islands=new Path();
+            int[] row=new int[imageWidth];
+            for(int y=0;y<imageHeight;y++){
+                cutout.getPixels(row,0,imageWidth,0,y,imageWidth,1);
+                int x=0;
+                while(x<imageWidth){
+                    if((row[x]>>>24)==0||(pixels[y*imageWidth+x]>>>24)!=0){x++;continue;}
+                    int left=x++;
+                    while(x<imageWidth&&(row[x]>>>24)!=0&&(pixels[y*imageWidth+x]>>>24)==0)x++;
+                    islands.addRect(left+padding,y+padding,x+padding,y+padding+1,Path.Direction.CW);
+                }
+            }
+            canvas.clipOutPath(islands);
+        }
         canvas.drawBitmap(cutout,padding,padding,subject);
         return result;
     }

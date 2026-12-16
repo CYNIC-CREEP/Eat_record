@@ -12,12 +12,14 @@ import android.view.*;
 import android.widget.*;
 import org.json.JSONArray;
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 
 /** Destructive-free brush preview; only replaces the PNG after Save. */
-public final class CutoutEditor extends View {
+public final class CutoutEditor extends View implements FoodCutoutSelection.Listener {
     public interface Saved { void onSaved(JSONArray bounds); }
     private final Bitmap source, mask, initial;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -46,6 +48,14 @@ public final class CutoutEditor extends View {
     private final Runnable outlineRefresh=()->requestOutline();
     private static final float BRUSH_SCREEN_PX=28f;
     private boolean restore;
+    private boolean selectionMode,selectionDragging;
+    private final RectF selectionBox=new RectF(),selectionTarget=new RectF();
+    private final Paint selectionPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
+    private float selectionStartX,selectionStartY;
+    private FoodCutoutSelection.Request selectionRequest;
+    private long selectionRevision;
+    private Bitmap selectionReplay;
+    private boolean saving;
     private boolean strokeActive,navigationGesture,disposed;
     private int brushPointer=-1,firstPointer=-1,secondPointer=-1;
     private float previousX,previousY,focusX,focusY,span,strokeWidth;
@@ -61,6 +71,9 @@ public final class CutoutEditor extends View {
         viewport=new CutoutViewport(source.getWidth(),source.getHeight());
         brush.setStrokeCap(Paint.Cap.ROUND);brush.setStrokeJoin(Paint.Join.ROUND);brush.setStyle(Paint.Style.STROKE);brush.setColor(Color.WHITE);
         maskCombine.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+        selectionPaint.setStyle(Paint.Style.STROKE);
+        selectionPaint.setStrokeWidth(PaperComponents.dp(c,2));
+        selectionPaint.setColor(UiTokens.ink(night));
         setTag("cutout_editor_canvas");setLayerType(View.LAYER_TYPE_SOFTWARE,null);
         setContentDescription("食物贴纸修整画布，拖动画笔擦除或恢复");
         setTooltipText("单指擦除或恢复，双指缩放和平移");
@@ -94,16 +107,30 @@ public final class CutoutEditor extends View {
         }
         canvas.restoreToCount(layer);
         canvas.restoreToCount(photo);
+        if(!selectionBox.isEmpty()) {
+            selectionTarget.set(target.left+selectionBox.left*viewport.scale(),target.top+selectionBox.top*viewport.scale(),
+                    target.left+selectionBox.right*viewport.scale(),target.top+selectionBox.bottom*viewport.scale());
+            canvas.drawRoundRect(selectionTarget,PaperComponents.dp(getContext(),6),PaperComponents.dp(getContext(),6),selectionPaint);
+        }
         canvas.restoreToCount(clipped);
     }
     @Override public boolean onTouchEvent(MotionEvent event){
         if(disposed)return false;updateViewport();if(!viewport.ready())return false;
+        if(selectionRequest!=null||saving)return true;
         int action=event.getActionMasked();
         if(action==MotionEvent.ACTION_DOWN){
             cancelInteraction();navigationGesture=false;brushPointer=event.getPointerId(0);
             if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(true);
             if(viewport.contains(event.getX(),event.getY())){
                 previousX=viewport.imageX(event.getX());previousY=viewport.imageY(event.getY());
+                if(selectionMode) {
+                    selectionStartX=previousX;
+                    selectionStartY=previousY;
+                    selectionBox.set(previousX,previousY,previousX,previousY);
+                    selectionDragging=true;
+                    invalidate();
+                    return true;
+                }
                 strokeWidth=viewport.brushImageWidth(BRUSH_SCREEN_PX);brush.setStrokeWidth(strokeWidth);
                 brush.setXfermode(restore?null:new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
                 stroke.moveTo(previousX,previousY);stroke.lineTo(previousX+.01f,previousY);strokeActive=true;outlineEpoch++;maskRevision++;requestOutline();invalidate();
@@ -111,9 +138,11 @@ public final class CutoutEditor extends View {
             return true;
         }
         if(action==MotionEvent.ACTION_POINTER_DOWN){
+            selectionDragging=false;selectionBox.setEmpty();
             discardStroke();navigationGesture=true;brushPointer=-1;beginPair(event,-1);invalidate();return true;
         }
         if(action==MotionEvent.ACTION_POINTER_UP){
+            selectionDragging=false;selectionBox.setEmpty();
             discardStroke();navigationGesture=true;brushPointer=-1;beginPair(event,event.getActionIndex());invalidate();return true;
         }
         if(action==MotionEvent.ACTION_MOVE){
@@ -123,10 +152,19 @@ public final class CutoutEditor extends View {
             }
             int index=event.findPointerIndex(brushPointer);
             if(index<0){discardStroke();navigationGesture=true;return true;}
+            if(selectionDragging){updateSelection(event.getX(index),event.getY(index));invalidate();return true;}
             if(strokeActive){appendPoint(event.getX(index),event.getY(index));invalidate();}return true;
         }
         if(action==MotionEvent.ACTION_UP){
             int index=event.findPointerIndex(brushPointer);
+            if(!navigationGesture&&selectionDragging&&index>=0) {
+                updateSelection(event.getX(index),event.getY(index));
+                RectF requested=new RectF(selectionBox);
+                cancelInteraction();
+                requestSelection(requested);
+                performClick();
+                return true;
+            }
             if(!navigationGesture&&strokeActive&&index>=0){appendPoint(event.getX(index),event.getY(index));commit(new Edit(stroke,brush));performClick();}
             cancelInteraction();invalidate();return true;
         }
@@ -136,7 +174,66 @@ public final class CutoutEditor extends View {
     private void appendPoint(float x,float y){previousX=viewport.imageX(x);previousY=viewport.imageY(y);stroke.lineTo(previousX,previousY);maskRevision++;requestOutline();}
     private void updateViewport(){viewport.resize(getWidth(),getHeight());target.set(viewport.left(),viewport.top(),viewport.right(),viewport.bottom());}
     private void discardStroke(){boolean active=strokeActive;strokeActive=false;stroke.reset();if(active){outlineEpoch++;maskRevision++;requestOutline();}}
-    private void cancelInteraction(){discardStroke();brushPointer=firstPointer=secondPointer=-1;navigationGesture=false;span=0;if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);}
+    private void cancelInteraction(){discardStroke();selectionDragging=false;selectionBox.setEmpty();brushPointer=firstPointer=secondPointer=-1;navigationGesture=false;span=0;if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);}
+
+    private void updateSelection(float x,float y) {
+        float imageX=Math.max(0,Math.min(source.getWidth(),viewport.imageX(x)));
+        float imageY=Math.max(0,Math.min(source.getHeight(),viewport.imageY(y)));
+        selectionBox.set(Math.min(selectionStartX,imageX),Math.min(selectionStartY,imageY),
+                Math.max(selectionStartX,imageX),Math.max(selectionStartY,imageY));
+    }
+
+    private void setSelectionMode(boolean enabled) {
+        cancelInteraction();
+        selectionMode=enabled;
+        if(historyChanged!=null)historyChanged.run();
+        invalidate();
+    }
+
+    private void requestSelection(RectF requested) {
+        RectF normalized=new RectF(requested.left/source.getWidth(),requested.top/source.getHeight(),
+                requested.right/source.getWidth(),requested.bottom/source.getHeight());
+        if(normalized.width()<.02f||normalized.height()<.02f) {
+            Toast.makeText(getContext(),"请拖动框住完整的食物和盘碗",Toast.LENGTH_SHORT).show();
+            invalidate();
+            return;
+        }
+        try {
+            selectionRevision=maskRevision;
+            selectionRequest=FoodCutoutSelection.start(getContext(),source,mask,normalized,this);
+            selectionBox.set(requested);
+        } catch(IOException unavailable) {
+            Toast.makeText(getContext(),unavailable.getMessage(),Toast.LENGTH_LONG).show();
+        }
+        if(historyChanged!=null)historyChanged.run();
+        invalidate();
+    }
+
+    @Override public void selectionCompleted(FoodCutoutSelection.Request request,byte[] alpha,String failure) {
+        if(disposed||selectionRequest!=request)return;
+        selectionRequest=null;
+        selectionBox.setEmpty();
+        if(failure!=null||alpha==null) {
+            Toast.makeText(getContext(),failure==null?"框选暂时失败，请重试":failure,Toast.LENGTH_LONG).show();
+        } else if(selectionRevision==maskRevision) {
+            try {
+                if(selectionReplay==null)selectionReplay=Bitmap.createBitmap(512,512,Bitmap.Config.ALPHA_8);
+                commit(new Edit(alpha));
+                Toast.makeText(getContext(),"请核对框选预览，可撤销或继续修整，保存后生效",Toast.LENGTH_LONG).show();
+            } catch(OutOfMemoryError unavailable) {
+                Toast.makeText(getContext(),"内存不足，请先保存当前修整",Toast.LENGTH_LONG).show();
+            }
+        }
+        if(historyChanged!=null)historyChanged.run();
+        invalidate();
+    }
+
+    private void cancelSelectionRequest() {
+        if(selectionRequest!=null)selectionRequest.cancel();
+        selectionRequest=null;
+        selectionBox.setEmpty();
+        if(historyChanged!=null)historyChanged.run();
+    }
     private void beginPair(MotionEvent event,int excluded){
         firstPointer=secondPointer=-1;span=0;
         for(int i=0;i<event.getPointerCount();i++)if(i!=excluded){if(firstPointer<0)firstPointer=event.getPointerId(i);else{secondPointer=event.getPointerId(i);break;}}
@@ -153,13 +250,21 @@ public final class CutoutEditor extends View {
     private static float distance(MotionEvent event,int a,int b){float x=event.getX(a)-event.getX(b),y=event.getY(a)-event.getY(b);return (float)Math.sqrt(x*x+y*y);}
     private void setRestore(boolean value){cancelInteraction();restore=value;invalidate();}
     private static final class Edit{
-        final Path path;final Paint paint;
-        Edit(Path path,Paint paint){this.path=new Path(path);this.paint=new Paint(paint);}
-        Edit(){path=null;paint=null;}
+        final Path path;final Paint paint;final byte[] alpha;
+        Edit(Path path,Paint paint){this.path=new Path(path);this.paint=new Paint(paint);alpha=null;}
+        Edit(){path=null;paint=null;alpha=null;}
+        Edit(byte[] alpha){path=null;paint=null;this.alpha=alpha;}
     }
     private void apply(Edit edit,Bitmap destination){
         Canvas canvas=new Canvas(destination);
-        if(edit.path==null){canvas.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR);canvas.drawBitmap(initial,0,0,null);}
+        if(edit.alpha!=null) {
+            selectionReplay.copyPixelsFromBuffer(ByteBuffer.wrap(edit.alpha));
+            canvas.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR);
+            Paint maskPaint=new Paint(Paint.FILTER_BITMAP_FLAG);
+            maskPaint.setColor(Color.WHITE);
+            canvas.drawBitmap(selectionReplay,null,new Rect(0,0,destination.getWidth(),destination.getHeight()),maskPaint);
+        }
+        else if(edit.path==null){canvas.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR);canvas.drawBitmap(initial,0,0,null);}
         else canvas.drawPath(edit.path,edit.paint);
     }
     private void commit(Edit edit){
@@ -212,10 +317,10 @@ public final class CutoutEditor extends View {
         });
     }
     private void resetMask(){cancelInteraction();if(!mask.sameAs(initial))commit(new Edit());viewport.reset();updateViewport();invalidate();}
-    private void release(){if(disposed)return;cancelInteraction();disposed=true;ui.removeCallbacks(outlineRefresh);outlineWorker.shutdown();historyChanged=null;history.clear();if(outline!=null){outline.recycle();outline=null;}if(historyBase!=null)historyBase.recycle();source.recycle();mask.recycle();initial.recycle();}
-    @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);cancelInteraction();updateViewport();previewBounds.set(0,0,w,h);previewClip.reset();float radius=PaperComponents.dp(getContext(),20);previewClip.addRoundRect(previewBounds,radius,radius,Path.Direction.CW);requestOutline();}
-    @Override protected void onDetachedFromWindow(){cancelInteraction();super.onDetachedFromWindow();}
-    @Override protected void onWindowVisibilityChanged(int visibility){super.onWindowVisibilityChanged(visibility);if(visibility!=VISIBLE&&viewport!=null)cancelInteraction();}
+    private void release(){if(disposed)return;cancelSelectionRequest();cancelInteraction();disposed=true;ui.removeCallbacks(outlineRefresh);outlineWorker.shutdown();historyChanged=null;history.clear();if(outline!=null){outline.recycle();outline=null;}if(historyBase!=null)historyBase.recycle();if(selectionReplay!=null)selectionReplay.recycle();source.recycle();mask.recycle();initial.recycle();}
+    @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);cancelSelectionRequest();cancelInteraction();updateViewport();previewBounds.set(0,0,w,h);previewClip.reset();float radius=PaperComponents.dp(getContext(),20);previewClip.addRoundRect(previewBounds,radius,radius,Path.Direction.CW);requestOutline();}
+    @Override protected void onDetachedFromWindow(){cancelSelectionRequest();cancelInteraction();super.onDetachedFromWindow();}
+    @Override protected void onWindowVisibilityChanged(int visibility){super.onWindowVisibilityChanged(visibility);if(visibility!=VISIBLE&&viewport!=null){cancelSelectionRequest();cancelInteraction();}}
     @Override public boolean performClick(){super.performClick();return true;}
 
     private static android.graphics.drawable.Drawable toolBackground(Context c,boolean night,boolean filled){
@@ -266,22 +371,91 @@ public final class CutoutEditor extends View {
             super.onMeasure(width,height);
         }
     }
+    private void saveImage(File original, File output, AlertDialog dialog, BooleanSupplier current, Saved saved) {
+        if (saving || selectionRequest != null) return;
+        cancelInteraction();
+        Bitmap snapshot;
+        try {
+            snapshot = mask.copy(Bitmap.Config.ARGB_8888, false);
+            if (snapshot == null) throw new OutOfMemoryError();
+        } catch (OutOfMemoryError unavailable) {
+            Toast.makeText(getContext(), "暂时无法保存，请稍后重试", Toast.LENGTH_LONG).show();
+            return;
+        }
+        saving = true;
+        if (historyChanged != null) historyChanged.run();
+        outlineWorker.execute(() -> {
+            File temporary = null;
+            Rect bounds = null;
+            String failure = null;
+            Bitmap originalImage = null, rendered = null;
+            try {
+                originalImage = FoodImageIO.decode(original, FoodImageIO.CUTOUT_EDGE);
+                if (originalImage == null) throw new IOException("原照片暂时无法读取");
+                FoodCutoutImage.Cropped result = FoodCutoutImage.render(originalImage, snapshot,
+                        snapshot.getWidth(), snapshot.getHeight(), false);
+                bounds = result.bounds;
+                rendered = result.bitmap;
+                temporary = File.createTempFile("cutout-save-", ".tmp", output.getParentFile());
+                try (FileOutputStream stream = new FileOutputStream(temporary)) {
+                    if (!rendered.compress(Bitmap.CompressFormat.PNG, 100, stream)) throw new IOException("贴纸保存失败");
+                    stream.flush();
+                    stream.getFD().sync();
+                }
+            } catch (IOException unavailable) {
+                failure = unavailable.getMessage();
+            } catch (RuntimeException | OutOfMemoryError unavailable) {
+                failure = "贴纸暂时无法保存，请重试";
+            } finally {
+                if (rendered != null) rendered.recycle();
+                if (originalImage != null) originalImage.recycle();
+                snapshot.recycle();
+            }
+            File staged = temporary;
+            Rect crop = bounds;
+            String message = failure;
+            if (!ui.post(() -> {
+                try {
+                    if (disposed || !dialog.isShowing()) return;
+                    saving = false;
+                    if (historyChanged != null) historyChanged.run();
+                    if (message != null || staged == null || crop == null) {
+                        Toast.makeText(getContext(), message == null ? "贴纸保存失败" : message, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (!current.getAsBoolean()) {
+                        Toast.makeText(getContext(), "记录已变更，请重新打开后编辑", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (!staged.renameTo(output)) {
+                        Toast.makeText(getContext(), "贴纸无法替换", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    dialog.dismiss();
+                    saved.onSaved(new JSONArray().put(crop.left).put(crop.top).put(crop.right).put(crop.bottom));
+                } finally {
+                    if (staged != null) staged.delete();
+                }
+            }) && staged != null) staged.delete();
+        });
+    }
+
     public static void show(Activity a,File original,File output,JSONArray bounds,boolean night,Saved saved){
+        show(a,original,output,bounds,night,()->true,saved);
+    }
+
+    static void show(Activity a,File original,File output,JSONArray bounds,boolean night,BooleanSupplier current,Saved saved){
         Bitmap image=null,cutout=null;CutoutEditor owned=null;
         try{
-            BitmapFactory.Options opts=new BitmapFactory.Options();BitmapFactory.Options size=new BitmapFactory.Options();size.inJustDecodeBounds=true;
-            BitmapFactory.decodeFile(original.getAbsolutePath(),size);
-            opts.inSampleSize=1;while(Math.max(size.outWidth,size.outHeight)/opts.inSampleSize>2048)opts.inSampleSize*=2;
-            image=BitmapFactory.decodeFile(original.getAbsolutePath(),opts);cutout=BitmapFactory.decodeFile(output.getAbsolutePath());
+            image=FoodImageIO.decode(original,FoodImageIO.EDITOR_EDGE);
+            cutout=FoodImageIO.decode(output,FoodImageIO.EDITOR_EDGE);
             if(image==null)throw new IOException();
-            float ratio=Math.min(1,1024f/Math.max(image.getWidth(),image.getHeight()));
-            Bitmap scaled=Bitmap.createScaledBitmap(image,Math.max(1,Math.round(image.getWidth()*ratio)),Math.max(1,Math.round(image.getHeight()*ratio)),true);
-            if(scaled!=image)image.recycle();image=scaled;
             if(cutout==null)cutout=image.copy(Bitmap.Config.ARGB_8888,false);
             else if(bounds!=null&&bounds.length()==4){
                 // Work on the full original so Restore can recover a missing plate outside the old crop.
                 Rect region=new Rect(bounds.getInt(0),bounds.getInt(1),bounds.getInt(2),bounds.getInt(3));
-                if(region.left<0||region.top<0||region.right>image.getWidth()||region.bottom>image.getHeight()||region.isEmpty())throw new IOException();
+                if(region.left<0||region.top<0||region.right>image.getWidth()+1||region.bottom>image.getHeight()+1
+                        ||!region.intersect(0,0,image.getWidth(),image.getHeight()))throw new IOException();
                 Bitmap aligned=Bitmap.createBitmap(image.getWidth(),image.getHeight(),Bitmap.Config.ARGB_8888);
                 new Canvas(aligned).drawBitmap(cutout,null,region,new Paint(Paint.FILTER_BITMAP_FLAG));cutout.recycle();cutout=aligned;
             }
@@ -298,35 +472,39 @@ public final class CutoutEditor extends View {
             LinearLayout.LayoutParams toolLp=new LinearLayout.LayoutParams(-1,control);toolLp.topMargin=gap;toolLp.bottomMargin=gap;box.addView(tools,toolLp);
             TextView mode=textButton(a,"擦除",night);mode.setTag("cutout_editor_mode");mode.setBackground(toolBackground(a,night,true));mode.setContentDescription("当前擦除，点击切换为恢复");tools.addView(mode,new LinearLayout.LayoutParams(0,-1,1));
             mode.setOnClickListener(v->{editor.setRestore(!editor.restore);mode.setText(editor.restore?"恢复":"擦除");mode.setContentDescription(editor.restore?"当前恢复，点击切换为擦除":"当前擦除，点击切换为恢复");mode.setSelected(editor.restore);});
+            TextView smart=textButton(a,"框选",night);
+            smart.setTag("cutout_editor_select");
+            smart.setContentDescription("智能框选主体");
+            tools.addView(smart,new LinearLayout.LayoutParams(0,-1,1));
+            smart.setOnClickListener(v->editor.setSelectionMode(!editor.selectionMode));
             ToolIcon undo=new ToolIcon(a,0,night),redo=new ToolIcon(a,1,night);
             undo.setTag("cutout_editor_undo");redo.setTag("cutout_editor_redo");undo.setContentDescription("撤销上一步");redo.setContentDescription("重做上一步");undo.setTooltipText("撤销上一步");redo.setTooltipText("重做上一步");
             for(ToolIcon icon:new ToolIcon[]{undo,redo}){LinearLayout.LayoutParams iconLp=new LinearLayout.LayoutParams(control,control);iconLp.leftMargin=small;tools.addView(icon,iconLp);}
             undo.setOnClickListener(v->editor.undo());redo.setOnClickListener(v->editor.redo());
-            editor.historyChanged=()->{undo.setEnabled(editor.historyPosition>0);redo.setEnabled(editor.historyPosition<editor.history.size());undo.setAlpha(undo.isEnabled()?1:.3f);redo.setAlpha(redo.isEnabled()?1:.3f);};editor.historyChanged.run();
             LinearLayout actions=new LinearLayout(a);actions.setTag("cutout_editor_actions");actions.setGravity(Gravity.CENTER_VERTICAL);box.addView(actions,new LinearLayout.LayoutParams(-1,control));
             TextView reset=textButton(a,"重置",night),cancel=textButton(a,"取消",night),save=textButton(a,"保存",night);reset.setBackground(null);cancel.setBackground(null);save.setBackground(null);
             box.hint=hint;box.actionText=reset;box.tools=tools;
             actions.addView(reset,new LinearLayout.LayoutParams(-2,-1));Space spacer=new Space(a);actions.addView(spacer,new LinearLayout.LayoutParams(0,1,1));actions.addView(cancel,new LinearLayout.LayoutParams(-2,-1));actions.addView(save,new LinearLayout.LayoutParams(-2,-1));
             AlertDialog dialog=PaperComponents.dialogBuilder(a,night).setCustomTitle(title).create();dialog.setView(box,0,0,0,0);
+            editor.historyChanged=()->{
+                boolean busy=editor.selectionRequest!=null||editor.saving;
+                undo.setEnabled(!busy&&editor.historyPosition>0);
+                redo.setEnabled(!busy&&editor.historyPosition<editor.history.size());
+                undo.setAlpha(undo.isEnabled()?1:.3f);
+                redo.setAlpha(redo.isEnabled()?1:.3f);
+                save.setEnabled(!busy);
+                reset.setEnabled(!busy);
+                mode.setEnabled(!busy&&!editor.selectionMode);
+                smart.setEnabled(!busy);
+                smart.setSelected(editor.selectionMode);
+                smart.setBackground(toolBackground(a,night,editor.selectionMode));
+                hint.setText(editor.saving?"正在保存贴纸…":busy?"正在智能抠图，完成后可撤销。":editor.selectionMode
+                        ?"贴近边缘框住完整食物与盘碗，松手后抠图；双指缩放、平移。"
+                        :"单指擦除或恢复；双指缩放、平移，画笔粗细不变。");
+            };
+            editor.historyChanged.run();
             reset.setOnClickListener(v->editor.resetMask());cancel.setOnClickListener(v->dialog.dismiss());
-            save.setOnClickListener(v->{
-                    editor.cancelInteraction();
-                    Bitmap result=Bitmap.createBitmap(editor.source.getWidth(),editor.source.getHeight(),Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(result);canvas.drawBitmap(editor.source,0,0,null);
-                    Paint p=new Paint();p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));canvas.drawBitmap(editor.mask,0,0,p);
-                    int left=result.getWidth(),top=result.getHeight(),right=-1,bottom=-1;int[] row=new int[result.getWidth()];
-                    for(int y=0;y<result.getHeight();y++){result.getPixels(row,0,row.length,0,y,row.length,1);for(int x=0;x<row.length;x++)if(Color.alpha(row[x])>24){left=Math.min(left,x);top=Math.min(top,y);right=Math.max(right,x);bottom=Math.max(bottom,y);}}
-                    if(right<left){result.recycle();Toast.makeText(a,"贴纸已被擦空，请恢复部分主体",Toast.LENGTH_LONG).show();return;}
-                    left=Math.max(0,left-8);top=Math.max(0,top-8);right=Math.min(result.getWidth(),right+9);bottom=Math.min(result.getHeight(),bottom+9);
-                    final JSONArray savedBounds=new JSONArray().put(left).put(top).put(right).put(bottom);
-                    Bitmap trimmed=Bitmap.createBitmap(result,left,top,right-left,bottom-top);if(trimmed!=result)result.recycle();result=trimmed;
-                    try(FileOutputStream stream=new FileOutputStream(new File(output.getAbsolutePath()+".partial"))){
-                        if(!result.compress(Bitmap.CompressFormat.PNG,100,stream))throw new IOException();
-                        stream.flush();
-                    }catch(Exception e){Toast.makeText(a,"贴纸保存失败",Toast.LENGTH_LONG).show();result.recycle();return;}
-                    result.recycle();File partial=new File(output.getAbsolutePath()+".partial");
-                    if(!partial.renameTo(output)){Toast.makeText(a,"贴纸无法替换",Toast.LENGTH_LONG).show();return;}
-                    dialog.dismiss();saved.onSaved(savedBounds);
-                });
+            save.setOnClickListener(v->editor.saveImage(original,output,dialog,current,saved));
             dialog.setOnDismissListener(d->editor.release());dialog.show();PaperComponents.styleDialog(dialog,night);
         }catch(Exception|OutOfMemoryError e){if(owned!=null)owned.release();if(image!=null&&!image.isRecycled())image.recycle();if(cutout!=null&&!cutout.isRecycled())cutout.recycle();Toast.makeText(a,"图片无法编辑，请先重新抠图",Toast.LENGTH_LONG).show();}
     }

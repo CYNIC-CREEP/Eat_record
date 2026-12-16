@@ -73,6 +73,21 @@ public final class MealTextSaveTest {
         check(!workers[0].isAlive()&&!workers[1].isAlive(),"concurrent writes finish");
         JSONObject both=new JSONObject(concurrent.raw);
         check(both.has("2026-11-15")&&both.has("2026-11-16")&&concurrent.writes==2,"concurrent writes merge latest dates");
+        String untouched = "{ \"breakfast\" : {\"text\":\"braces } [ and \\\"quotes\\\"\",\"photos\":[\"old.jpg\"]}, \"calories\" : 42 }";
+        MemoryStore sliced = new MemoryStore(lock, "{\"2020-01-01\":" + untouched + ",\"2026-11-17\":{\"lunch\":{\"text\":\"before\"}}}");
+        check(MealTextSave.save(sliced,lock,"2026-11-17","lunch","after",true).saved,"indexed update saves");
+        check(sliced.raw.contains(untouched),"untouched old-day bytes survive a text save");
+        check(MealTextSave.save(sliced,lock,"2026-11-18","dinner","new day",true).saved,"indexed append saves");
+        check(sliced.raw.contains(untouched),"appending a date preserves old-day bytes");
+        MemoryStore empty = new MemoryStore(lock," \n{  }\t");
+        check(MealTextSave.save(empty,lock,"2026-11-17","lunch","empty root",true).saved,"whitespace-only root inserts safely");
+        MemoryStore escaped = new MemoryStore(lock,"{\"2026-11-1\\u0037\":{\"lunch\":{\"text\":\"old\"}},\"other\":[1,{\"a\":\"x}y\"}]}");
+        check(MealTextSave.save(escaped,lock,"2026-11-17","lunch","new",true).saved,"escaped date key updates its existing value");
+        check(new JSONObject(escaped.raw).length()==2,"escaped date does not duplicate the key");
+        MemoryStore legacy = new MemoryStore(lock,"{'2026-11-17':{'lunch':{'text':'old'}}}");
+        check(MealTextSave.save(legacy,lock,"2026-11-17","lunch","legacy",true).saved,"legacy JSONObject quoting uses compatible save path");
+        MemoryStore invalid = new MemoryStore(lock,"{\"other\":,\"2026-11-17\":{}}");
+        check(!MealTextSave.save(invalid,lock,"2026-11-17","lunch","no write",true).saved&&invalid.writes==0,"invalid unrelated data is rejected before persistence");
         System.out.println("PASS: "+checks+" meal text transaction, retry, restore and concurrent merge checks");
     }
 }

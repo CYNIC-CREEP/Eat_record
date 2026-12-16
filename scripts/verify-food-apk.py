@@ -159,7 +159,7 @@ def verify(apk):
                      "U2Net-Apache-2.0.txt", "rembg-MIT.txt", "Xiaolai-OFL-1.1.txt", "Xiaolai-NOTICE.txt"):
             require(read_local_asset(archive, "assets/licenses/" + name), "Empty required license: " + name)
     size = apk.stat().st_size
-    require(size <= 300 * 1024 * 1024, "APK exceeds 300 MiB budget")
+    require(size <= 200_000_000, "APK exceeds 200 MB budget")
     with apk.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     return {"bytes": size, "MiB": size / (1024 * 1024), "sha256": digest, "models": 4,

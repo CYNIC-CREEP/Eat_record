@@ -13,3 +13,5 @@ server/__pycache__/
 __pycache__/
 *.py[cod]
 openlist_password/
+tests/food-cutout/images/
+tests/food-cutout/cases.json

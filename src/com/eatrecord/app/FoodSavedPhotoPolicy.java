@@ -104,7 +104,8 @@ final class FoodSavedPhotoPolicy {
         for(java.util.Iterator<String> keys=next.keys();keys.hasNext();){String key=keys.next();if(key.startsWith("cutout")||"displayRotation".equals(key))imageFields.add(key);}
         for(String key:imageFields)next.remove(key);
         for(java.util.Iterator<String> keys=latest.keys();keys.hasNext();){String key=keys.next();if(key.startsWith("cutout")||"displayRotation".equals(key))next.put(key,latest.get(key));}
-        for(String key:new String[]{"id","sourcePhoto","imageHash","createdAt"}){
+        for(String key:new String[]{"id","sourcePhoto","imageHash","createdAt",FoodPhotos.EXTRA,FoodPhotos.COVER,
+                FoodPhotos.NOTE,FoodArrangement.ORIGINS,FoodArrangement.LEGACY}){
             if(latest.has(key))next.put(key,latest.get(key));else next.remove(key);
         }
         next.remove("draft");next.remove("draftDate");next.remove("draftMeal");

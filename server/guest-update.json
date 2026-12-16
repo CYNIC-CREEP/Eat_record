@@ -1,17 +1,18 @@
 {
-    "versionCode": 213,
-    "versionName": "0.6.3",
-    "apkUrl": "https://github.com/CYNIC-CREEP/Eat_record/releases/download/v0.6.3/EatRecord-0.6.3.apk",
-    "sha256": "705a910c88e1acc5d9ebfb813f9e8fa852e2af26e41b222455e7ec0f621aa3d3",
-    "apkSize": 127244701,
+    "versionCode": 227,
+    "versionName": "0.6.4",
+    "apkUrl": "https://github.com/CYNIC-CREEP/Eat_record/releases/download/v0.6.4/EatRecord-0.6.4.apk",
+    "sha256": "e67f3a515289ed97caa059016ae5b90c35f5c4c8db7279413e1ebb6087192953",
+    "apkSize": 127433117,
     "notes": [
-        "• 浮动胶囊底栏支持连续按压、横拖选择和快速反向，合并餐食添加入口",
-        "• 微调左右组合图标，简笔上端略延长，四角星稍放大",
-        "• Compose记录本开合，修复四角灰影与纸页首绘边框，改善封面点击反馈",
-        "• 按时间自动归类餐次，详情内可修正，优化今日餐纸留白与记录本居中",
-        "• 详情、文字保存和分享使用后台任务，完善保存重试及分享失败清理",
-        "• 长书架按可见范围加载，日期热量增量更新，优化头像与字体缓存",
-        "• 更新检测增加游客来源，关于页面提供GitHub入口"
+        "• 餐纸右上角改为直线折角，点一下即可编辑当天记录。足迹图标换成带书签的合拢书本。",
+        "• 首页左右滑动可切换热量、当日营养和周报，点开卡片查看详情。",
+        "• 同一份食物可以添加多张照片，左右滑动查看，热量只计一次。",
+        "• 长按食物可拖动排序，拖到另一份食物中心可合并，解除合并后恢复原记录。",
+        "• 新增照片背景开关，放大时可在食物贴纸和原照片之间选择。",
+        "• 优化更多食物识别",
+        "• 改善收藏、记录本和设置页的切换体验，调整小屏布局与弹窗间距。",
+        "• 网盘暂时不可用时，可自动从 GitHub 检测正式版更新。"
     ],
-    "apkPath": "/24.Personal/2_EatRecord/0.6.3/apk/EatRecord-0.6.3.apk"
+    "apkPath": "/24.Personal/2_EatRecord/0.6.4/apk/EatRecord-0.6.4.apk"
 }

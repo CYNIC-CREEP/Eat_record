@@ -20,6 +20,7 @@ import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.FrameLayout;
 import android.widget.ScrollView;
@@ -30,6 +31,9 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Collections;
+import java.util.function.Consumer;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -38,96 +42,280 @@ import java.util.concurrent.TimeUnit;
 /** One paper for the whole day. Meal boundaries are labels, never nested cards or inline editors. */
 public final class TodayPaperView extends LinearLayout {
     static final int CONTENT_INSET=22, RULE_INSET=18;
+    private static final int GRID_ROW_GAP_DP = 4;
     public interface Listener {
         void onFood(String mealKey, JSONObject item);
         void onLegacy(String mealKey);
         View editableMedia(DayFoodEntries.Entry entry, View image);
+        default View editableMedia(DayFoodEntries.Entry entry, View image, TodayFoodDrag drag) {
+            return editableMedia(entry, image);
+        }
         default View editableText(DayFoodEntries.Entry entry, View text) { return text; }
+        default void placeFood(TodayPaperView paper, TodayFoodDrag.Drop drop, Consumer<JSONObject> saved) {
+            saved.accept(null);
+        }
+        default void foodPlacementSettled(TodayPaperView paper) { }
     }
     public interface RotatableMedia { void setMediaRotation(int degrees); }
     /** Coordinates are local to the image View, not its padded editing wrapper. */
     public interface HitTestMedia { boolean containsMediaPoint(float x, float y); }
     public static View mediaPreview(Activity activity, String file, String fallback, boolean sticker, boolean night, int rotation) {
-        FoodImage image = new FoodImage(activity, file, fallback, sticker, night);
+        return mediaPreview(activity,file,fallback,sticker,night,rotation,512);
+    }
+    static View mediaPreview(Activity activity,String file,String fallback,boolean sticker,boolean night,int rotation,int edge) {
+        FoodImage image = new FoodImage(activity, file, fallback, sticker, night,edge);
         image.setMediaRotation(rotation); return image;
     }
+    static boolean previewReady(View view) {
+        return view instanceof FoodImage && ((FoodImage)view).bitmap != null;
+    }
+    static void holdPreview(View view, boolean hold) {
+        if (view instanceof FoodImage) ((FoodImage)view).hold = hold;
+        if (view instanceof FoodPhotoDeck) ((FoodPhotoDeck)view).holdPreview(hold);
+    }
+    static final class Preview {
+        final File file;
+        final boolean sticker;
+        Bitmap bitmap;
+        Preview(File file, boolean sticker, Bitmap bitmap) {
+            this.file=file;this.sticker=sticker;this.bitmap=bitmap;
+        }
+        void release() {
+            if(bitmap!=null){bitmap.recycle();bitmap=null;}
+        }
+    }
+    static Preview previewSnapshot(View view, String file) {
+        if(view instanceof FoodPhotoDeck)return ((FoodPhotoDeck)view).previewSnapshot(file);
+        if(!(view instanceof FoodImage))return null;
+        FoodImage image=(FoodImage)view;
+        if(!image.matches(file)||image.bitmap==null)return null;
+        try { return new Preview(image.primary,image.renderedSticker,image.bitmap.copy(Bitmap.Config.ARGB_8888,false)); }
+        catch(RuntimeException|OutOfMemoryError unavailable){return null;}
+    }
+    static void seedPreview(View view,String file,Preview preview) {
+        if(view instanceof FoodPhotoDeck){((FoodPhotoDeck)view).seedPreview(file,preview);return;}
+        if(!(view instanceof FoodImage)||preview.bitmap==null)return;
+        FoodImage image=(FoodImage)view;
+        if(!image.matches(file)||!image.primary.equals(preview.file))return;
+        image.bitmap=preview.bitmap;
+        image.renderedSticker=preview.sticker;
+        preview.bitmap=null;
+    }
+    static final String MULTIPLE_HOME_FOODS = "todayMultipleFoods";
     private final Activity activity;
     private final boolean night;
     private final Listener listener;
-    private final List<View> mediaRows = new ArrayList<>();
+    private final boolean compact;
+    private final TodayFoodDrag foodDrag;
+    private final List<ViewGroup> mediaCells = new ArrayList<>();
+    private TodayEmptyGreeting greeting;
+    private TextView emptyMessage;
     private int viewportHeight;
 
     public TodayPaperView(Activity activity, boolean night, JSONObject day, Listener listener) {
+        this(activity, night, day, listener, false, TodayEmptyGreeting.at(0));
+    }
+
+    TodayPaperView(Activity activity, boolean night, JSONObject day, Listener listener, boolean compact,
+                   TodayEmptyGreeting greeting) {
         super(activity);
         this.activity = activity;
         this.night = night;
         this.listener = listener;
+        this.compact = compact;
+        this.greeting = greeting;
+        foodDrag = new TodayFoodDrag(this,compact,night);
         setOrientation(VERTICAL);
         setTag("today_paper");
-        setPadding(dp(CONTENT_INSET), dp(18), dp(CONTENT_INSET), dp(24));
-        // Header has its own trailing inset; the outer viewport still clips all four corners.
+        setPadding(dp(CONTENT_INSET), dp(compact ? 24 : 36), dp(CONTENT_INSET), dp(compact ? 10 : 12));
         setClipToPadding(false);
-        setMinimumHeight(dp(420));
+        setClipChildren(false);
         setBackground(new JournalPaper());
         setClipToOutline(true);
-        List<DayFoodEntries.Entry> entries = DayFoodEntries.collect(day);
+        addEntries(DayFoodEntries.collect(day),Collections.emptyMap(),Collections.emptyMap());
+    }
+
+    private void addEntries(List<DayFoodEntries.Entry> entries,Map<String,TodayFoodDrag.Card> reusable,
+                            Map<String,Preview> previews) {
         if(entries.isEmpty())addEmptyGuide();
-        for (int i = 0; i < entries.size(); i++) addEntry(entries.get(i), i);
+        if (compact) addGrid(entries,reusable,previews);
+        else for (int i = 0; i < entries.size(); i++) {
+            View row=entryView(entries.get(i),i,reusable,previews);
+            LayoutParams params=new LayoutParams(-1,-2);
+            params.topMargin=dp(i==0?4:14);
+            addView(row,params);
+        }
+    }
+
+    void replaceFoodEntries(JSONObject day,Map<String,Preview> previews) {
+        List<DayFoodEntries.Entry> entries=DayFoodEntries.collect(day);
+        Map<String,TodayFoodDrag.Card> reusable=new java.util.LinkedHashMap<>();
+        for(DayFoodEntries.Entry entry:entries){
+            if(!entry.isFood())continue;
+            String id=entry.item.optString("id");
+            TodayFoodDrag.Card card=foodDrag.card(id);
+            if(card!=null&&card.entry.mealKey.equals(entry.mealKey)&&card.entry.item.toString().equals(entry.item.toString())){
+                holdPreview(card.image,true);
+                reusable.put(id,card);
+            }
+        }
+        try{
+            removeAllViews();
+            foodDrag.clearCards();
+            mediaCells.clear();
+            emptyMessage = null;
+            addEntries(entries,reusable,previews);
+        }finally{
+            for(TodayFoodDrag.Card card:reusable.values())holdPreview(card.image,false);
+            for(Preview preview:previews.values())preview.release();
+        }
+    }
+
+    boolean arrangingFood() { return foodDrag.busy(); }
+
+    @Override protected void onDetachedFromWindow(){
+        foodDrag.detach();
+        super.onDetachedFromWindow();
+    }
+
+    void placeFood(TodayFoodDrag.Drop drop,Consumer<JSONObject> saved) {
+        if(listener==null)saved.accept(null);
+        else listener.placeFood(this,drop,saved);
+    }
+
+    void foodPlacementSettled(){if(listener!=null)listener.foodPlacementSettled(this);}
+
+    private void addGrid(List<DayFoodEntries.Entry> entries,Map<String,TodayFoodDrag.Card> reusable,
+                         Map<String,Preview> previews) {
+        List<View> textRows = new ArrayList<>();
+        LinearLayout pair = null;
+        for (int i = 0; i < entries.size(); i++) {
+            DayFoodEntries.Entry entry = entries.get(i);
+            View cell = entryView(entry, i,reusable,previews);
+            if (entry.fileName.isEmpty() && !entry.isFood()) {
+                textRows.add(cell);
+                continue;
+            }
+            if (pair == null || pair.getChildCount() == 2) {
+                pair = new LinearLayout(activity);
+                pair.setTag("today_food_grid_row");
+                pair.setClipChildren(false);
+                pair.setGravity(Gravity.TOP);
+                LayoutParams rowParams = new LayoutParams(-1, -2);
+                rowParams.topMargin = dp(GRID_ROW_GAP_DP);
+                addView(pair, rowParams);
+            }
+            pair.addView(cell, new LayoutParams(0, -2, 1));
+        }
+        if (pair != null && pair.getChildCount() == 1) {
+            View space = new View(activity);
+            space.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            pair.addView(space, new LayoutParams(0, 0, 1));
+        }
+        for (View row : textRows) addView(row, new LayoutParams(-1, -2));
     }
 
     private int dp(float value) { return PaperComponents.dp(activity, value); }
-    private void addEmptyGuide(){
-        LinearLayout guide=new LinearLayout(activity);guide.setOrientation(VERTICAL);guide.setGravity(Gravity.CENTER);
-        guide.setTag("day_empty_guide");guide.setPadding(0,dp(16),0,dp(16));guide.setMinimumHeight(dp(230));
-        // The dock menu owns capture and writing actions. The empty guide stays informational.
-        guide.setFocusable(false);guide.setClickable(false);
+    private void addEmptyGuide() {
+        LinearLayout guide = new LinearLayout(activity);
+        guide.setOrientation(VERTICAL);
+        guide.setGravity(Gravity.CENTER);
+        guide.setTag("day_empty_guide");
+        guide.setPadding(0, dp(10), 0, dp(10));
         guide.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-        guide.setContentDescription("还没有餐食，点击右下角餐食按钮添加美食");
-        View doodle=new View(activity){private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);private final Path path=new Path();
-            @Override protected void onDraw(Canvas c){float x=getWidth()/2f,y=getHeight()*.43f,s=dp(1);p.setColor(UiTokens.secondary(night));p.setAlpha(85);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(2));p.setStrokeCap(Paint.Cap.ROUND);
-                path.reset();path.moveTo(x-35*s,y);path.cubicTo(x-30*s,y+40*s,x+30*s,y+40*s,x+35*s,y);path.close();c.drawPath(path,p);
-                for(int i=-1;i<=1;i++){path.reset();path.moveTo(x+i*15*s,y-9*s);path.cubicTo(x+(i*15-8)*s,y-20*s,x+(i*15+8)*s,y-23*s,x+i*15*s,y-34*s);c.drawPath(path,p);}
-            }};
-        doodle.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);guide.addView(doodle,new LayoutParams(dp(110),dp(90)));
-        TextView instruction=text("点击右下角餐食按钮添加美食",17,UiTokens.secondary(night));
-        instruction.setTag("day_empty_instruction");
-        guide.addView(instruction,new LayoutParams(-1,-2));
-        // ScrollView.fillViewport measures the paper to its visible height. The
-        // guide receives the space below the summary and centers as one group.
-        addView(guide,new LayoutParams(-1,0,1f));
+        View bowl = PaperComponents.steamingBowl(activity, night);
+        bowl.setTag("day_empty_bowl");
+        bowl.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        guide.addView(bowl, new LayoutParams(dp(110), dp(90)));
+        emptyMessage = text("", 17, UiTokens.secondary(night));
+        emptyMessage.setTag("day_empty_instruction");
+        emptyMessage.setSingleLine(true);
+        emptyMessage.setEllipsize(TextUtils.TruncateAt.END);
+        LayoutParams messageParams = new LayoutParams(-1, -2);
+        messageParams.topMargin = dp(8);
+        guide.addView(emptyMessage, messageParams);
+        addView(guide, new LayoutParams(-1, -2, 1f));
+        setGreeting(greeting);
+    }
+
+    void setGreeting(TodayEmptyGreeting greeting) {
+        this.greeting = greeting;
+        if (emptyMessage == null) return;
+        emptyMessage.setText(greeting.message);
+        ((View) emptyMessage.getParent()).setContentDescription("还没有餐食。" + greeting.message);
     }
     /** The paper edge belongs to the visible window, not to the length of the diary document. */
-    public FrameLayout wrapInViewport(ScrollView scroll) {
-        Drawable paper = getBackground();
-        setBackground(null); setMinimumHeight(0); setClipToOutline(false);
+    FrameLayout wrapInViewport(ScrollView scroll, String editLabel, Runnable edit) {
+        JournalPaper paper = (JournalPaper) getBackground();
+        setBackground(null); setClipToOutline(false);
         FrameLayout viewport = new FrameLayout(activity) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 viewportHeight = MeasureSpec.getSize(heightSpec);
                 super.onMeasure(widthSpec, heightSpec);
             }
+
+            @Override protected void dispatchDraw(Canvas canvas) {
+                int saved = canvas.save();
+                canvas.clipPath(paper.edge);
+                super.dispatchDraw(canvas);
+                paper.drawFlap(canvas);
+                canvas.restoreToCount(saved);
+            }
         };
-        viewport.setTag("today_paper_viewport"); viewport.setBackground(paper); viewport.setClipToOutline(true);
+        viewport.setTag("today_paper_viewport");
+        viewport.setBackground(paper);
         scroll.setTag("today_paper_scroll"); scroll.setFillViewport(true);
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER); scroll.setVerticalScrollBarEnabled(false);
         scroll.setPadding(0, 0, 0, 0);
         scroll.addView(this, new ScrollView.LayoutParams(-1, -2));
         viewport.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout floatingMedia=new FrameLayout(activity);
+        floatingMedia.setClipChildren(false);
+        floatingMedia.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        viewport.addView(floatingMedia,new FrameLayout.LayoutParams(-1,-1));
+        foodDrag.attach(viewport,scroll,floatingMedia);
+        View corner = new View(activity) {
+            @Override protected void drawableStateChanged() {
+                super.drawableStateChanged();
+                paper.setHighlighted(isPressed() || isFocused());
+            }
+
+            @Override public CharSequence getAccessibilityClassName() {
+                return android.widget.Button.class.getName();
+            }
+        };
+        corner.setTag("today_more");
+        corner.setContentDescription(editLabel);
+        corner.setFocusable(true);
+        corner.setDefaultFocusHighlightEnabled(false);
+        corner.setOnClickListener(v -> edit.run());
+        viewport.addView(corner, new FrameLayout.LayoutParams(dp(52), dp(52), Gravity.TOP | Gravity.RIGHT));
         return viewport;
     }
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
         super.onMeasure(widthSpec, heightSpec);
-        if (viewportHeight <= 0 || mediaRows.isEmpty()) return;
-        View summary = findViewWithTag("today_summary");
-        int summaryHeight = summary == null ? 0 : summary.getMeasuredHeight();
-        LayoutParams first = (LayoutParams) mediaRows.get(0).getLayoutParams();
-        // Keep one meal prominent while shortening the swipe distance to its neighbour.
-        // Intrinsic image and text height still wins in a short or large-type window.
-        int rowHeight = Math.max(dp(64), viewportHeight - getPaddingTop() - getPaddingBottom()
-                - summaryHeight - first.topMargin - dp(56));
+        if (viewportHeight <= 0 || mediaCells.isEmpty()) return;
+        int bareHeight = viewportHeight - getPaddingTop() - getPaddingBottom();
+        int rowBudget = compact ? (bareHeight - 2 * dp(GRID_ROW_GAP_DP)) / 2 : bareHeight - dp(4);
+        // Reserve room for the captions at the actual font size before fitting the image.
         boolean changed = false;
-        for (View row : mediaRows) {
-            if (row.getMinimumHeight() != rowHeight) {
-                row.setMinimumHeight(rowHeight);
+        for (ViewGroup cell : mediaCells) {
+            View image = cell.getChildAt(0);
+            LayoutParams params = (LayoutParams) image.getLayoutParams();
+            int captions = cell.getPaddingTop() + cell.getPaddingBottom() + params.topMargin + params.bottomMargin;
+            for (int i = 1; i < cell.getChildCount(); i++) {
+                View child = cell.getChildAt(i);
+                captions += child.getMeasuredHeight();
+            }
+            int limit = compact ? dp(144) : params.width;
+            int height = Math.min(limit, Math.max(dp(compact ? 32 : 76), rowBudget - captions));
+            if (params.height != height) {
+                params.height = height;
+                image.setLayoutParams(params);
+                changed = true;
+            }
+            if (!compact && cell.getMinimumHeight() != Math.max(dp(64), rowBudget)) {
+                cell.setMinimumHeight(Math.max(dp(64), rowBudget));
                 changed = true;
             }
         }
@@ -139,11 +327,20 @@ public final class TodayPaperView extends LinearLayout {
         label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         return label;
     }
-    private void addEntry(final DayFoodEntries.Entry entry, int index) {
+    private View entryView(final DayFoodEntries.Entry entry,int index,Map<String,TodayFoodDrag.Card> reusable,
+                           Map<String,Preview> previews) {
+        String id = entry.item == null ? "legacy_" + index : entry.item.optString("id", "item_" + index);
+        TodayFoodDrag.Card retained=reusable.get(id);
+        if(retained!=null){
+            if(retained.row.getParent() instanceof ViewGroup)((ViewGroup)retained.row.getParent()).removeView(retained.row);
+            mediaCells.add((ViewGroup) retained.row);
+            foodDrag.register(retained);
+            return retained.row;
+        }
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(VERTICAL);
         row.setGravity(Gravity.CENTER_HORIZONTAL);
-        row.setPadding(dp(4), dp(10), dp(4), dp(12));
+        row.setPadding(dp(4), dp(compact ? 2 : 8), dp(4), dp(compact ? 3 : 8));
         row.setMinimumHeight(dp(64));
         if(entry.isText()){
             row.setGravity(Gravity.CENTER);
@@ -151,31 +348,37 @@ public final class TodayPaperView extends LinearLayout {
         }
         row.setFocusable(!entry.isFood());
         row.setImportantForAccessibility(entry.isFood()?IMPORTANT_FOR_ACCESSIBILITY_NO:IMPORTANT_FOR_ACCESSIBILITY_YES);
-        String id = entry.item == null ? "legacy_" + index : entry.item.optString("id", "item_" + index);
         row.setTag((entry.isFood()?"day_food_":"day_legacy_") + entry.mealKey + "_" + id);
         if(!entry.isFood())row.setBackground(pressBackground());
         if (!entry.fileName.isEmpty()) {
             row.setGravity(Gravity.CENTER);
-            mediaRows.add(row);
-            FoodImage image = new FoodImage(activity, entry.fileName, entry.fallbackFile, entry.sticker, night);
-            image.setMediaRotation(NutritionStore.displayRotation(entry.item));
-            image.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            View media = listener == null ? image : listener.editableMedia(entry, image);
-            LayoutParams imageParams = new LayoutParams(dp(entry.sticker ? 204 : 192), dp(entry.sticker ? 204 : 192));
-            imageParams.bottomMargin = dp(10);
+            View image = FoodPhotos.all(entry.item).size()>1 ? new FoodPhotoDeck(activity,entry.item,night,foodDrag.keptAngle(id))
+                    : mediaPreview(activity,entry.fileName,entry.fallbackFile,entry.sticker,night,
+                        NutritionStore.displayRotation(FoodPhotos.cover(entry.item)));
+            if (!(image instanceof FoodPhotoDeck)) image.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            for(Map.Entry<String,Preview> preview:previews.entrySet())seedPreview(image,preview.getKey(),preview.getValue());
+            View media = listener == null ? image : listener.editableMedia(entry,image,foodDrag);
+            LayoutParams imageParams = compact ? new LayoutParams(-1,dp(106))
+                    : new LayoutParams(dp(entry.sticker ? 196 : 188), dp(entry.sticker ? 196 : 188));
+            imageParams.bottomMargin = dp(compact ? 2 : 7);
             row.addView(media, imageParams);
+            mediaCells.add(row);
+            if(entry.isFood()&&!entry.item.optString("id").isEmpty())
+                foodDrag.register(new TodayFoodDrag.Card(entry,row,media,image));
         }
-        TextView title = text(entry.prefix + " · " + entry.title, 17, UiTokens.ink(night));
-        if(entry.isText())title.setIncludeFontPadding(false);
+        TextView title = text(entry.prefix + " · " + entry.title, compact ? 13 : 17, UiTokens.ink(night));
+        if (compact || entry.isText()) title.setIncludeFontPadding(false);
         title.setTag("day_entry_label");
-        title.setMaxLines(3);
+        title.setMaxLines(compact&&!entry.isText()?2:3);
         title.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(title, new LayoutParams(-1, -2));
         String subtitle = subtitle(entry);
         if (!subtitle.isEmpty()) {
-            TextView calories = text(subtitle, Double.isFinite(entry.calories) ? 17 : 12, UiTokens.secondary(night));
+            TextView calories = text(subtitle, !compact && Double.isFinite(entry.calories) ? 17 : 12,
+                    UiTokens.secondary(night));
             calories.setTag("day_entry_energy");
-            calories.setPadding(0, dp(3), 0, 0);
+            if (compact) calories.setIncludeFontPadding(false);
+            calories.setPadding(0, dp(compact ? 1 : 3), 0, 0);
             row.addView(calories, new LayoutParams(-1, -2));
         }
         String estimate = entry.isFood() && Double.isFinite(entry.calories)
@@ -186,10 +389,7 @@ public final class TodayPaperView extends LinearLayout {
             if (listener == null) return;
             listener.onLegacy(entry.mealKey);
         });
-        LayoutParams params = new LayoutParams(-1, -2);
-        params.topMargin = dp(index == 0 ? 14 : 26);
-        View presentation=entry.isText()&&listener!=null?listener.editableText(entry,row):row;
-        addView(presentation, params);
+        return entry.isText()&&listener!=null?listener.editableText(entry,row):row;
     }
     private String subtitle(DayFoodEntries.Entry entry) {
         if (Double.isFinite(entry.calories)) return number(entry.calories) + " kcal";
@@ -213,34 +413,70 @@ public final class TodayPaperView extends LinearLayout {
     /** Faint ruling belongs to the paper, not to individual food components. */
     private final class JournalPaper extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF paperBounds = new RectF();
-        private final Path clip = new Path();
-        @Override protected void onBoundsChange(Rect bounds) {
-            paperBounds.set(bounds.left + .5f, bounds.top + .5f, bounds.right - .5f, bounds.bottom - .5f);
-            clip.reset();
-            clip.addRoundRect(paperBounds, dp(UiTokens.CARD_RADIUS), dp(UiTokens.CARD_RADIUS), Path.Direction.CW);
+        private final Path edge = new Path();
+        private final Path flap = new Path();
+        private boolean highlighted;
+
+        void setHighlighted(boolean value) {
+            if (value == highlighted) return;
+            highlighted = value;
+            invalidateSelf();
         }
+
+        @Override protected void onBoundsChange(Rect bounds) {
+            float left = bounds.left + .5f, right = bounds.right - .5f;
+            float top = bounds.top + .5f, bottom = bounds.bottom - .5f;
+            float maximum = Math.min(right - left, bottom - top) / 2f;
+            edge.reset();
+            flap.reset();
+            if (maximum <= 0f) return;
+            float radius = Math.min(dp(42), maximum);
+            float fold = Math.min(dp(43), maximum);
+            float crease = right - fold, tip = top + fold;
+            edge.moveTo(left + radius, top);
+            edge.lineTo(crease, top);
+            edge.lineTo(right, tip);
+            edge.arcTo(right - 2 * radius, bottom - 2 * radius, right, bottom, 0, 90, false);
+            edge.arcTo(left, bottom - 2 * radius, left + 2 * radius, bottom, 90, 90, false);
+            edge.arcTo(left, top, left + 2 * radius, top + 2 * radius, 180, 90, false);
+            edge.close();
+
+            // A 45-degree crease folds the original corner to (crease, tip).
+            flap.moveTo(crease, top);
+            flap.lineTo(right, tip);
+            flap.lineTo(crease, tip);
+            flap.close();
+        }
+
+        void drawFlap(Canvas canvas) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(highlighted ? UiTokens.secondary(night) : UiTokens.line(night));
+            canvas.drawPath(flap, paint);
+        }
+
         @Override public void draw(Canvas canvas) {
-            Rect b = getBounds();
-            float radius = dp(UiTokens.CARD_RADIUS);
+            Rect bounds = getBounds();
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(UiTokens.card(night));
-            canvas.drawRoundRect(paperBounds, radius, radius, paint);
-            canvas.save();
-            canvas.clipPath(clip);
+            canvas.drawPath(edge, paint);
+            int saved = canvas.save();
+            canvas.clipPath(edge);
             paint.setColor(night ? Color.argb(19, 220, 199, 170) : Color.argb(28, 175, 148, 115));
             paint.setStrokeWidth(Math.max(.5f, dp(1) * .4f));
-            for (float y = b.top + dp(120); y < b.bottom - dp(18); y += dp(38))
-                canvas.drawLine(b.left + dp(RULE_INSET), y, b.right - dp(RULE_INSET), y, paint);
-            canvas.restore();
+            for (float y = bounds.top + dp(38); y < bounds.bottom - dp(18); y += dp(38)) {
+                canvas.drawLine(bounds.left + dp(RULE_INSET), y, bounds.right - dp(RULE_INSET), y, paint);
+            }
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(Math.max(1f, dp(1) * .7f));
             paint.setColor(UiTokens.line(night));
-            canvas.drawRoundRect(paperBounds, radius, radius, paint);
+            canvas.restoreToCount(saved);
+            canvas.drawPath(edge, paint);
             paint.setStyle(Paint.Style.FILL);
         }
+
         @Override public void getOutline(android.graphics.Outline outline) {
-            outline.setRoundRect(getBounds(), dp(UiTokens.CARD_RADIUS));
+            if (edge.isEmpty()) outline.setEmpty();
+            else outline.setConvexPath(edge);
         }
         @Override public void setAlpha(int alpha) { }
         @Override public void setColorFilter(ColorFilter filter) { }
@@ -269,6 +505,8 @@ public final class TodayPaperView extends LinearLayout {
         private boolean missing;
         private boolean renderedSticker;
         private int displayRotation;
+        private final int decodeEdge;
+        private boolean hold;
         public void setMediaRotation(int degrees) { displayRotation = NutritionStore.normalizeDisplayRotation(degrees); invalidate(); }
         private void updateGeometry() {
             if(bitmap!=null&&!bitmap.isRecycled())geometry.set(getWidth(),getHeight(),bitmap.getWidth(),bitmap.getHeight(),
@@ -284,20 +522,24 @@ public final class TodayPaperView extends LinearLayout {
             // outside that outline must never become a rectangular nutrition-details target.
             return Color.alpha(bitmap.getPixel(px,py))>=16;
         }
-        FoodImage(Activity activity, String file, String fallbackName, boolean sticker, boolean night) {
+        FoodImage(Activity activity, String file, String fallbackName, boolean sticker, boolean night, int edge) {
             super(activity);
             app=activity.getApplicationContext();
             primary = new File(activity.getFilesDir(), file);
             fallback = NutritionStore.safeName(fallbackName) ? new File(activity.getFilesDir(), fallbackName) : null;
             this.sticker = sticker;
             this.night = night;
+            decodeEdge = edge;
             setTag("day_entry_image");
+        }
+        boolean matches(String name) {
+            return primary.getName().equals(name)||fallback!=null&&fallback.getName().equals(name);
         }
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             missing = false;
             retryDelayMs = 125;
-            requestLoad(++generation);
+            if(bitmap==null)requestLoad(++generation);
         }
         private void requestLoad(final int token) {
             if (!isAttachedToWindow() || generation != token) return;
@@ -305,16 +547,18 @@ public final class TodayPaperView extends LinearLayout {
             final File file = primary, alternate = fallback;
             final boolean addBorder = sticker;
             final android.content.Context context = app;
+            final int edge=decodeEdge;
             try {
                 request = LOADERS.submit(() -> {
-                    Bitmap loaded = decode(file);
+                    Bitmap loaded = FoodImageIO.decode(file,edge);
                     boolean outlined = addBorder && loaded != null;
-                    if (loaded == null && alternate != null && !file.equals(alternate)) loaded = decode(alternate);
+                    if (loaded == null && alternate != null && !file.equals(alternate)) loaded = FoodImageIO.decode(alternate,edge);
                     if (loaded != null && outlined) {
                         Bitmap raw = loaded;
                         try {
                             loaded = FoodStickerRenderer.create(context,raw, Math.max(7, Math.max(raw.getWidth(), raw.getHeight()) / 38));
                         } catch (RuntimeException | OutOfMemoryError ignored) { loaded = raw; }
+                        if (loaded == null) { loaded = raw; outlined = false; }
                         if (loaded != raw) raw.recycle();
                     }
                     final Bitmap result = loaded;
@@ -325,7 +569,10 @@ public final class TodayPaperView extends LinearLayout {
                             if (result != null && !result.isRecycled()) result.recycle();
                             return;
                         }
+                        if(view.bitmap!=null&&result==null)return;
+                        Bitmap previous=view.bitmap;
                         view.bitmap = result;
+                        if(previous!=null)previous.recycle();
                         view.renderedSticker = isSticker;
                         view.missing = result == null;
                         view.invalidate();
@@ -362,8 +609,10 @@ public final class TodayPaperView extends LinearLayout {
             generation++;
             if (retry != null) { MAIN.removeCallbacks(retry); retry = null; }
             if (request != null) { request.cancel(true); LOADERS.purge(); request = null; }
-            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
-            bitmap = null;
+            if(!hold){
+                if(bitmap!=null&&!bitmap.isRecycled())bitmap.recycle();
+                bitmap=null;
+            }
             super.onDetachedFromWindow();
         }
         @Override protected void onDraw(Canvas canvas) {
@@ -389,23 +638,6 @@ public final class TodayPaperView extends LinearLayout {
             }
             canvas.drawBitmap(bitmap, null, destination, paint);
             canvas.restore();
-        }
-        private static Bitmap decode(File file) {
-            if (!file.isFile()) return null;
-            Bitmap bitmap = null;
-            try {
-                BitmapFactory.Options bounds = new BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
-                BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
-                if (bounds.outWidth < 1 || bounds.outHeight < 1) return null;
-                BitmapFactory.Options options = new BitmapFactory.Options(); options.inSampleSize = 1;
-                while (Math.max(bounds.outWidth, bounds.outHeight) / options.inSampleSize > 512) options.inSampleSize *= 2;
-                options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                bitmap = BitmapFactory.decodeFile(file.getAbsolutePath(), options);
-                return bitmap;
-            } catch (RuntimeException | OutOfMemoryError ignored) {
-                if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
-                return null;
-            }
         }
     }
 }

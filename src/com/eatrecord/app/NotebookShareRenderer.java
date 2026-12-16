@@ -508,18 +508,6 @@ final class NotebookShareRenderer {
                 Math.round(Color.blue(from) + (Color.blue(to) - Color.blue(from)) * t));
     }
     private static Bitmap decodeFileSampled(File file, int target) {
-        if (!file.isFile()) return null;
-        try {
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
-            int sample = 1;
-            while (Math.max(bounds.outWidth, bounds.outHeight) / ((long) sample * 2) >= Math.max(128, target)) sample *= 2;
-            BitmapFactory.Options options = new BitmapFactory.Options();
-            options.inSampleSize = sample;
-            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            return BitmapFactory.decodeFile(file.getAbsolutePath(), options);
-        } catch (RuntimeException | OutOfMemoryError unavailable) { return null; }
+        return FoodImageIO.decode(file,target);
     }
 }

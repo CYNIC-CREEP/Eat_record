@@ -20,6 +20,7 @@ public final class FoodProcessingDialog implements SharedPreferences.OnSharedPre
     private final Activity activity;
     private final boolean night;
     private final String date,meal;
+    private final boolean attachment, estimateReview;
     private final ArrayList<String> sources;
     private final SharedPreferences prefs;
     private final Runnable setup,closed;
@@ -45,11 +46,15 @@ public final class FoodProcessingDialog implements SharedPreferences.OnSharedPre
     public FoodProcessingDialog(Activity activity,String date,String meal,List<String> sources,boolean night,Runnable setup,Runnable closed){
         this.activity=activity;this.date=date;this.meal=meal;this.sources=new ArrayList<>(sources);this.night=night;this.setup=setup;this.closed=closed;
         prefs=activity.getSharedPreferences(NutritionStore.PREFS,0);
+        JSONObject first=sources.isEmpty()?null:FoodDraftStore.item(activity,sources.get(0));
+        attachment=first!=null&&!first.optString(FoodPhotos.ADD_TO).isEmpty();
+        estimateReview=first!=null&&!first.optString(FoodPhotos.REVIEW_FOR).isEmpty();
         dialog=new Dialog(activity,night?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
         dialog.setCanceledOnTouchOutside(false);
         LinearLayout root=new LinearLayout(activity);root.setOrientation(1);root.setBackground(new PaperComponents.Paper(activity,night));
         root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(0,insets.getSystemWindowInsetTop(),0,insets.getSystemWindowInsetBottom());return insets;});
-        TextView heading=text("添加"+mealTitle(meal),18,true);heading.setPadding(dp(24),dp(14),dp(24),dp(8));root.addView(heading);
+        String title=attachment?"为这份食物添照片":estimateReview?"核对新的营养估算":"添加"+mealTitle(meal);
+        TextView heading=text(title,18,true);heading.setPadding(dp(24),dp(14),dp(24),dp(8));root.addView(heading);
         ScrollView scroll=new ScrollView(activity);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout page=new LinearLayout(activity);page.setOrientation(1);page.setPadding(dp(24),0,dp(24),dp(20));scroll.addView(page);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         selection=new LinearLayout(activity);selection.setGravity(Gravity.CENTER);page.addView(selection);buildSelection();
@@ -79,9 +84,11 @@ public final class FoodProcessingDialog implements SharedPreferences.OnSharedPre
         configure=text("设置营养识别  ›",14,true);configure.setMinHeight(dp(48));configure.setGravity(Gravity.CENTER);configure.setOnClickListener(v->setup.run());page.addView(configure);
         LinearLayout actions=new LinearLayout(activity);actions.setGravity(Gravity.CENTER_VERTICAL);actions.setPadding(dp(24),dp(8),dp(24),dp(12));actions.setBackgroundColor(UiTokens.paper(night));
         ActionIcon cancel=new ActionIcon(activity,0);cancel.setContentDescription("取消");cancel.setOnClickListener(v->cancelImports());actions.addView(cancel,new LinearLayout.LayoutParams(dp(56),dp(56)));
-        confirm=PaperComponents.button(activity,"✓",night,v->confirmImports());confirm.setTextSize(29);confirm.setContentDescription("确定");
+        String confirmLabel=attachment?"添加照片":estimateReview?"应用新估算":"✓";
+        confirm=PaperComponents.button(activity,confirmLabel,night,v->confirmImports());confirm.setTextSize(attachment||estimateReview?16:29);confirm.setContentDescription(attachment||estimateReview?confirmLabel:"确定");
         LinearLayout.LayoutParams center=new LinearLayout.LayoutParams(0,dp(60),1);center.leftMargin=dp(28);center.rightMargin=dp(28);actions.addView(confirm,center);
-        ActionIcon edit=new ActionIcon(activity,1);edit.setContentDescription("修改");edit.setOnClickListener(v->editActions());actions.addView(edit,new LinearLayout.LayoutParams(dp(56),dp(56)));modify=edit;
+        ActionIcon edit=new ActionIcon(activity,1);edit.setContentDescription(attachment?"修整贴纸":"修改");edit.setOnClickListener(v->editActions());actions.addView(edit,new LinearLayout.LayoutParams(dp(56),dp(56)));modify=edit;
+        if(estimateReview)modify.setVisibility(View.INVISIBLE);
         root.addView(actions);dialog.setContentView(root);dialog.setOnCancelListener(d->cancelImports());dialog.setOnDismissListener(d->dispose());
     }
     public void show(){
@@ -103,7 +110,10 @@ public final class FoodProcessingDialog implements SharedPreferences.OnSharedPre
     private void confirmImports(){
         if(resolved||disposed||!confirm.isEnabled())return;
         if(!FoodDraftStore.confirm(activity,sources)){toast("保存未完成，请重试；草稿仍保留");return;}
-        resolved=true;toast(sources.size()>1?"已添加 "+sources.size()+" 张食物贴纸":"食物贴纸已加入今日");dialog.dismiss();
+        resolved=true;
+        toast(attachment?"已为这份食物添加 "+sources.size()+" 张照片":estimateReview?"已更新这份食物的营养":
+                sources.size()>1?"已添加 "+sources.size()+" 张食物贴纸":"食物贴纸已加入今日");
+        dialog.dismiss();
     }
     private void buildSelection(){
         selection.removeAllViews();selection.setVisibility(sources.size()>1?View.VISIBLE:View.GONE);
@@ -123,7 +133,25 @@ public final class FoodProcessingDialog implements SharedPreferences.OnSharedPre
         if(disposed||sources.isEmpty())return;
         JSONObject current=item(sources.get(selected));
         if(current==null){stopResultMotion(true);progressMark.working(false);dish.setText("这张图片已取消或移除");confirm.setEnabled(false);configure.setVisibility(View.GONE);return;}
-        boolean ready=true;for(String source:sources){JSONObject value=item(source);ready&=value!=null&&(!value.optString("cutoutFile").isEmpty()||!value.optString("cutoutError").isEmpty());}
+        JSONObject target=null;
+        if(attachment||estimateReview){
+            String id=current.optString(attachment?FoodPhotos.ADD_TO:FoodPhotos.REVIEW_FOR);
+            JSONObject days=NutritionStore.read(prefs,NutritionStore.DAYS);
+            target=NutritionStore.find(NutritionStore.meal(days,date,FoodPhotos.mealFor(days,date,id)),id);
+        }
+        boolean targetCurrent=!(attachment||estimateReview)||target!=null;
+        if(estimateReview&&target!=null){
+            targetCurrent=current.optString(FoodPhotos.BASE_ANALYSIS).equals(target.optString("analysisId"))
+                    &&FoodPhotos.angle(target,current.optString(FoodPhotos.REFERENCE))!=null;
+        }
+        boolean ready=true;
+        for(String source:sources){
+            JSONObject value=item(source);
+            ready&=value!=null&&new File(activity.getFilesDir(),source).isFile()&&(estimateReview
+                    ?"completed".equals(value.optString("analysisStatus"))&&FoodSavedPhotoPolicy.validNutrients(value)
+                    :!value.optString("cutoutFile").isEmpty()||!value.optString("cutoutError").isEmpty());
+        }
+        ready&=targetCurrent;
         confirm.setEnabled(ready);confirm.setAlpha(ready?1:.35f);
         String state=current.optString("analysisStatus"),cutout=current.optString("cutoutFile"),name=current.optString("dishName");
         loadImage(sources.get(selected),cutout,current.optLong("cutoutEditedAt"),NutritionStore.displayRotation(current));
@@ -131,10 +159,12 @@ public final class FoodProcessingDialog implements SharedPreferences.OnSharedPre
         String cutoutState=current.optString("cutoutStatus");
         boolean localWorking=("pending".equals(cutoutState)||"cutting_out".equals(cutoutState))&&FoodAnalysisJobService.cutoutPending(activity,current);
         boolean cloudQueued=FoodAnalysisJobService.nutritionPending(activity,current);
-        preview.working(localWorking||cloudQueued&&"cutting_out".equals(state)||(!hasCutout&&current.optString("cutoutError").isEmpty()));
-        String title=!name.isEmpty()?name:hasCutout?"这份美味":"正在制作食物贴纸…";
+        preview.working(!estimateReview&&(localWorking||cloudQueued&&"cutting_out".equals(state)||(!hasCutout&&current.optString("cutoutError").isEmpty())));
+        String title=attachment&&target!=null?target.optString("dishName","这份食物"):
+                !name.isEmpty()?name:hasCutout?"这份美味":estimateReview?"正在估算营养…":"正在制作食物贴纸…";
         if(!title.contentEquals(dish.getText())){dish.animate().cancel();dish.setText(title);dish.setAlpha(1);if(!name.isEmpty()&&dish.isShown()&&ValueAnimator.areAnimatorsEnabled()){dish.setAlpha(0);dish.animate().alpha(1).setDuration(160).setInterpolator(UiTokens.motionEaseOut()).start();}}
-        dish.setEnabled(hasCutout||!current.optString("cutoutError").isEmpty());dish.setContentDescription(dish.getText()+"，点击修改名称并重新估算营养");
+        dish.setEnabled(!attachment&&!estimateReview&&(hasCutout||!current.optString("cutoutError").isEmpty()));
+        dish.setContentDescription(dish.getText()+(dish.isEnabled()?"，点击修改名称并重新估算营养":""));
         boolean waiting="waiting_api".equals(state)||"waiting_model".equals(state)||"awaiting_consent".equals(state);
         Double early="recognizing".equals(state)?FoodAnalysisJobService.previewCalories(current.optString("analysisId")):null;
         progressMark.working(localWorking||cloudQueued&&("cutting_out".equals(state)||"recognizing".equals(state)||"pending".equals(state)));
@@ -151,8 +181,21 @@ public final class FoodProcessingDialog implements SharedPreferences.OnSharedPre
         if(localWorking)message="正在本机重新抠图，不重新识别或改动营养…";
         else if("completed".equals(cutoutState)&&!completed&&!cloudQueued)
             message="抠图已更新 · 可在修改中选择重新识别营养";
-        status.setText(message);configure.setVisibility(waiting?View.VISIBLE:View.GONE);
-        configure.setText("选择或配置识别方式  ›");
+        if(attachment){
+            progressMark.working(!hasCutout&&current.optString("cutoutError").isEmpty()||localWorking);
+            message=localWorking?"正在本机重新抠图…":hasCutout?"贴纸已就绪 · 确定后加入同一份食物":
+                    ready?"原图已保留，可修整后添加":"正在本机制作贴纸…";
+        }else if(estimateReview){
+            if(completed)message="请核对份量和营养，确认后应用新估算";
+            else if(waiting)message="请配置并授权营养识别";
+            else if(!"needs_retry".equals(state))message="正在估算营养，当前记录已保留";
+        }
+        if(!targetCurrent)message=target==null?"对应食物暂不可用，恢复记录后可继续确认":"食物或参考图已更新，请重新选择参考照片";
+        else if(!new File(activity.getFilesDir(),sources.get(selected)).isFile())message="原照片暂不可用，请取消后重新选择";
+        boolean reviewRetry=estimateReview&&"needs_retry".equals(state);
+        status.setText(message);configure.setVisibility(waiting||reviewRetry?View.VISIBLE:View.GONE);
+        configure.setText(reviewRetry?"重新估算  ›":"选择或配置识别方式  ›");
+        configure.setOnClickListener(v->{if(reviewRetry)retry(false);else setup.run();});
         modify.setEnabled(hasCutout||!current.optString("cutoutError").isEmpty());modify.setAlpha(modify.isEnabled()?1:.35f);
         if(completed){
             JSONObject n=current.optJSONObject("nutrients");calories.setVisibility(View.VISIBLE);macroGrid.setVisibility(View.VISIBLE);
@@ -166,7 +209,10 @@ public final class FoodProcessingDialog implements SharedPreferences.OnSharedPre
         }else{
             stopResultMotion(true);resultKey="";calories.setAlpha(1);calories.setVisibility(early==null?View.GONE:View.VISIBLE);
             if(early!=null){calories.setText("约 "+FoodUi.format(early)+" kcal");calories.setContentDescription("热量预估，尚在校验："+FoodUi.format(early)+"千卡");}
-            macroGrid.setVisibility(View.GONE);tips.setVisibility(View.GONE);explanation.setVisibility(View.VISIBLE);explanation.setText(early!=null?"热量预估中 · 完整校验后展示营养，可先确认保存贴纸。":hasCutout?"可以先确认保存贴纸，营养识别稍后继续。":"原照片与分析结果在确认前不会加入记录。");
+            macroGrid.setVisibility(View.GONE);tips.setVisibility(View.GONE);
+            explanation.setVisibility(attachment?View.GONE:View.VISIBLE);
+            explanation.setText(estimateReview?"应用后会更新这份食物和当天的营养汇总。":
+                    early!=null?"热量预估中 · 完整校验后展示营养，可先确认保存贴纸。":hasCutout?"可以先确认保存贴纸，营养识别稍后继续。":"原照片与分析结果在确认前不会加入记录。");
         }
     }
     private void animateResult(JSONObject item,JSONObject nutrients){
@@ -211,6 +257,12 @@ public final class FoodProcessingDialog implements SharedPreferences.OnSharedPre
     }
     private void editActions(){
         if(item(sources.get(selected))==null)return;
+        if(attachment){
+            builder().setTitle("修整这张照片").setItems(new String[]{"擦除 / 恢复贴纸边缘","重新抠图"},(d,which)->{
+                if(which==0)editCutout();else retry(true);
+            }).show();
+            return;
+        }
         builder().setTitle("修改这份餐食").setItems(new String[]{"修改菜名、份量与营养","擦除 / 恢复贴纸边缘","重新抠图","识别信息"},(d,which)->{
             if(which==0)editFood();else if(which==1)editCutout();else if(which==2)retry(true);else{
                 builder().setTitle("重新识别营养？").setMessage("使用原图和已修正的菜名估算营养，保留现有透明图；仅在已授权时调用你配置的 API，可能产生费用。")
@@ -240,7 +292,8 @@ public final class FoodProcessingDialog implements SharedPreferences.OnSharedPre
         String source=sources.get(selected);JSONObject current=item(source);if(current==null)return;
         String file=current.optString("cutoutFile");if(file.isEmpty())file="food_cutout_manual_"+current.optString("id")+".png";
         final String output=file;
-        CutoutEditor.show(activity,new File(activity.getFilesDir(),source),new File(activity.getFilesDir(),output),current.optJSONArray("cutoutRect"),night,bounds->{
+        CutoutEditor.show(activity,new File(activity.getFilesDir(),source),new File(activity.getFilesDir(),output),current.optJSONArray("cutoutRect"),night,
+                ()->!disposed&&FoodAnalysisJobService.cutoutEditCurrent(activity,date,meal,source,current),bounds->{
             if(!FoodAnalysisJobService.saveCutout(activity,date,meal,source,output,bounds))toast("记录已变更，贴纸未写入；请重新打开后编辑");
             imageKey="";refresh();
         });

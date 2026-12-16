@@ -16,6 +16,8 @@
 #include <vector>
 #include "focused_cutout.hpp"
 #include "cutout_sampling.hpp"
+#include "cutout_prompt.hpp"
+#include "held_food.hpp"
 
 namespace {
 std::mutex lock;
@@ -71,6 +73,67 @@ jobject alphaBitmap(JNIEnv* env, const std::vector<jint>& colors, int w, int h) 
     jobject format=env->GetStaticObjectField(config,env->GetStaticFieldID(config,"ARGB_8888","Landroid/graphics/Bitmap$Config;"));
     return env->CallStaticObjectMethod(cls,env->GetStaticMethodID(cls,"createBitmap","([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;"),array,w,h,format);
 }
+
+bool putPrompt(Stage& stage, const std::vector<float>& box, const eatvision::InteriorPoint* point = nullptr) {
+    std::vector<float> coordinates{box[0], box[1], box[2], box[3], 0, 0};
+    std::vector<float> types(15, 0.f);
+    types[2] = types[8] = 1.f;
+    if (point != nullptr) {
+        coordinates[4] = point->x;
+        coordinates[5] = point->y;
+        types[11] = 1.f;
+    } else {
+        types[14] = 1.f;
+    }
+    return stage.put("points", coordinates) && stage.put("point_types", types);
+}
+
+bool putCenterPoint(Stage& stage, const eatvision::InteriorPoint& point) {
+    std::vector<float> types(15, 0.f);
+    types[1] = types[9] = types[14] = 1.f;
+    return stage.put("points", {point.x, point.y, 0, 0, 0, 0}) && stage.put("point_types", types);
+}
+
+std::vector<float> resizedMask(const float* values) {
+    std::vector<float> alpha(512 * 512);
+    for (int y = 0; y < 512; y++) {
+        for (int x = 0; x < 512; x++) {
+            const float fx = std::max(0.f, std::min(255.f, (x + .5f) * .5f - .5f));
+            const float fy = std::max(0.f, std::min(255.f, (y + .5f) * .5f - .5f));
+            const int x0 = int(fx), y0 = int(fy);
+            const int x1 = std::min(255, x0 + 1), y1 = std::min(255, y0 + 1);
+            const float dx = fx - x0, dy = fy - y0;
+            const float value = (values[y0*256+x0]*(1-dx)+values[y0*256+x1]*dx)*(1-dy)
+                    + (values[y1*256+x0]*(1-dx)+values[y1*256+x1]*dx)*dy;
+            alpha[y*512+x] = std::isfinite(value) ? std::max(0.f, std::min(1.f, value + .5f)) : 0.f;
+        }
+    }
+    return alpha;
+}
+
+jobject maskBitmap(JNIEnv* env, const std::vector<float>& alpha) {
+    std::vector<jint> colors(alpha.size());
+    for (size_t index = 0; index < alpha.size(); index++) {
+        colors[index] = static_cast<jint>((static_cast<uint32_t>(alpha[index] * 255) << 24) | 0x00ffffff);
+    }
+    return alphaBitmap(env, colors, 512, 512);
+}
+
+std::vector<float> selectionMask(const float* values, const std::array<float,4>& crop) {
+    std::vector<float> alpha(512*512,0.f);
+    for(int y=0;y<512;y++)for(int x=0;x<512;x++) {
+        const float px=(x+.5f)/512,py=(y+.5f)/512;
+        if(px<crop[0]||px>crop[2]||py<crop[1]||py>crop[3])continue;
+        const float fx=std::max(0.f,std::min(255.f,(px-crop[0])/(crop[2]-crop[0])*256-.5f));
+        const float fy=std::max(0.f,std::min(255.f,(py-crop[1])/(crop[3]-crop[1])*256-.5f));
+        const int x0=int(fx),y0=int(fy),x1=std::min(255,x0+1),y1=std::min(255,y0+1);
+        const float dx=fx-x0,dy=fy-y0;
+        const float value=(values[y0*256+x0]*(1-dx)+values[y0*256+x1]*dx)*(1-dy)
+                +(values[y1*256+x0]*(1-dx)+values[y1*256+x1]*dx)*dy;
+        alpha[y*512+x]=std::isfinite(value)?std::max(0.f,std::min(1.f,value+.5f)):0.f;
+    }
+    return alpha;
+}
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_com_eatrecord_app_FoodCutoutEngine_loadCutoutModel(
@@ -105,7 +168,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_eatrecord_app_FoodCutoutEngine_lo
 }
 
 extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_cutoutFood(
-        JNIEnv* env, jclass, jobject bitmap, jint) {
+        JNIEnv* env, jclass, jobject bitmap, jbooleanArray heldSubject) {
     std::lock_guard<std::mutex> guard(lock);
     bool pixelsLocked = false;
     try {
@@ -141,6 +204,10 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_cut
             maxValue = std::max(maxValue, value);
         }
     }
+    const int size = inputSize * inputSize;
+    std::vector<eatvision::Cue> cues(size);
+    for (int i = 0; i < size; ++i)
+        cues[i] = eatvision::foodCue(int(input[i]+.5f), int(input[size+i]+.5f), int(input[2*size+i]+.5f));
     // rembg / author preprocessing normalizes the resized RGB image. IS-Net
     // uses mean=.5, std=1; U2NetP uses ImageNet normalization.
     for (int c = 0; c < 3; c++) for (int i = 0; i < inputSize * inputSize; i++) {
@@ -167,20 +234,20 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_cut
     const auto extrema = std::minmax_element(values, values + w*h);
     float lo = *extrema.first, span = *extrema.second - lo;
     if (!std::isfinite(span) || span < .0001f) return nullptr;
-    std::vector<jint> colors(w*h);
-    for (int i = 0; i < w*h; i++) {
-        int alpha = std::max(0, std::min(255, static_cast<int>((values[i] - lo) / span * 255)));
-        colors[i] = (alpha << 24) | 0x00ffffff;
+    std::vector<uint8_t> alpha(w*h);
+    for (int i = 0; i < w*h; ++i)
+        alpha[i] = uint8_t(std::clamp((values[i] - lo) / span * 255, 0.f, 255.f));
+    if (w == inputSize && h == inputSize && heldSubject && env->GetArrayLength(heldSubject) == 1) {
+        auto core = eatvision::heldSubject(cues, alpha, w, int(info.width), int(info.height));
+        if (!core.empty()) {
+            const jboolean found = JNI_TRUE;
+            env->SetBooleanArrayRegion(heldSubject, 0, 1, &found);
+            alpha.swap(core);
+        }
     }
-    jintArray array = env->NewIntArray(w*h);
-    if (!array) return nullptr;
-    env->SetIntArrayRegion(array, 0, w*h, colors.data());
-    jclass cls = env->FindClass("android/graphics/Bitmap");
-    jclass config = env->FindClass("android/graphics/Bitmap$Config");
-    jfieldID field = env->GetStaticFieldID(config, "ARGB_8888", "Landroid/graphics/Bitmap$Config;");
-    jobject format = env->GetStaticObjectField(config, field);
-    jmethodID create = env->GetStaticMethodID(cls, "createBitmap", "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;");
-    return env->CallStaticObjectMethod(cls, create, array, w, h, format);
+    std::vector<jint> colors(w*h);
+    for (int i = 0; i < w*h; ++i) colors[i] = (uint32_t(alpha[i]) << 24) | 0x00ffffff;
+    return alphaBitmap(env,colors,w,h);
     } catch (...) { if (pixelsLocked) AndroidBitmap_unlockPixels(env, bitmap); return nullptr; }
 }
 
@@ -192,8 +259,8 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_eatrecord_app_FoodCutoutEngine_us
     std::lock_guard<std::mutex> guard(lock);return focusedRefinement?JNI_TRUE:JNI_FALSE;
 }
 
-extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_refineFood(
-        JNIEnv* env,jclass,jobject bitmap,jobject baseline,jstring encoderPath,jstring decoderPath) {
+static jobject refineFoodImpl(JNIEnv* env,jobject bitmap,jobject baseline,jstring encoderPath,jstring decoderPath,
+                              const std::array<float,4>* requestedBox, bool heldSubject = false) {
     std::lock_guard<std::mutex> guard(lock);
     release();
     focusedRefinement=false;
@@ -214,7 +281,16 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_ref
         }
         AndroidBitmap_unlockPixels(env,baseline);maskLocked=false;
         TRACE("baseline count %d bounds %d %d %d %d",count,left,top,right,bottom);
-        if(count<512*512/100 || count>512*512*.8) return nullptr;
+        if(requestedBox==nullptr&&(count<512*512/100 || count>512*512*.8)) return nullptr;
+        std::array<float,4> crop{0,0,1,1};
+        if(requestedBox!=nullptr) {
+            const float marginX=((*requestedBox)[2]-(*requestedBox)[0])*.1f;
+            const float marginY=((*requestedBox)[3]-(*requestedBox)[1])*.1f;
+            crop={std::max(0.f,((*requestedBox)[0]-marginX)/1024),
+                  std::max(0.f,((*requestedBox)[1]-marginY)/1024),
+                  std::min(1.f,((*requestedBox)[2]+marginX)/1024),
+                  std::min(1.f,((*requestedBox)[3]+marginY)/1024)};
+        }
         if(AndroidBitmap_lockPixels(env,bitmap,&raw)!=0)return nullptr;
         imageLocked=true;
         std::vector<float> image(3*1024*1024);
@@ -224,6 +300,10 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_ref
         for(int y=0;y<1024;y++)for(int x=0;x<1024;x++) {
             float fx=std::max(0.f,std::min((x+.5f)*info.width/1024-.5f,float(info.width-1)));
             float fy=std::max(0.f,std::min((y+.5f)*info.height/1024-.5f,float(info.height-1)));
+            if(requestedBox!=nullptr) {
+                fx=std::max(0.f,std::min((crop[0]+(x+.5f)*(crop[2]-crop[0])/1024)*info.width-.5f,float(info.width-1)));
+                fy=std::max(0.f,std::min((crop[1]+(y+.5f)*(crop[3]-crop[1])/1024)*info.height-.5f,float(info.height-1)));
+            }
             int x0=int(fx),y0=int(fy),x1=std::min(x0+1,int(info.width-1)),y1=std::min(y0+1,int(info.height-1));
             float dx=fx-x0,dy=fy-y0;
             float rgb[3];
@@ -253,14 +333,77 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_ref
         TRACE("encoder output ready");
         Stage stage(decoder.c_str());
         if(!stage.put("embedding",embedding)||!stage.put("high0",high0)||!stage.put("high1",high1))return nullptr;
+        if(requestedBox!=nullptr) {
+            auto point=eatvision::selectionPoint(old,512,*requestedBox);
+            point.x=(point.x-crop[0]*1024)/(crop[2]-crop[0]);
+            point.y=(point.y-crop[1]*1024)/(crop[3]-crop[1]);
+            const std::vector<float> box{
+                ((*requestedBox)[0]-crop[0]*1024)/(crop[2]-crop[0]),
+                ((*requestedBox)[1]-crop[1]*1024)/(crop[3]-crop[1]),
+                ((*requestedBox)[2]-crop[0]*1024)/(crop[2]-crop[0]),
+                ((*requestedBox)[3]-crop[1]*1024)/(crop[3]-crop[1])};
+            std::vector<float> chosen;
+            float bestQuality=-1;
+            for(bool guided:{true,false}) {
+                if(!stage.put("embedding",embedding)||!stage.put("high0",high0)||!stage.put("high1",high1)
+                        ||!putPrompt(stage,box,guided?&point:nullptr)
+                        ||stage.graph->runSession(stage.run)!=MNN::NO_ERROR)continue;
+                auto masks=stage.get("masks",3*256*256),scores=stage.get("scores",3);
+                if(masks.empty()||scores.empty())continue;
+                for(int candidate=0;candidate<3;candidate++) {
+                    auto alpha=eatvision::selectionCandidate(old,selectionMask(masks.data()+candidate*256*256,crop),512);
+                    float quality=eatvision::selectionQuality(old,alpha,512,*requestedBox,scores[candidate]);
+                    if(quality>bestQuality){bestQuality=quality;chosen.swap(alpha);}
+                }
+            }
+            if (!chosen.empty() && stage.put("embedding", embedding) && stage.put("high0", high0)
+                    && stage.put("high1", high1) && putCenterPoint(stage, point)
+                    && stage.graph->runSession(stage.run) == MNN::NO_ERROR) {
+                auto masks = stage.get("masks", 3 * 256 * 256);
+                auto scores = stage.get("scores", 3);
+                std::vector<float> detailed;
+                float bestDetail = -1;
+                for (int index = 0; index < 3 && !masks.empty() && !scores.empty(); index++) {
+                    auto candidate = eatvision::selectionCandidate(old, selectionMask(masks.data() + index * 256 * 256, crop), 512);
+                    float quality = eatvision::selectionDetailQuality(chosen, candidate, 512, *requestedBox, scores[index]);
+                    if (quality > bestDetail) {
+                        bestDetail = quality;
+                        detailed.swap(candidate);
+                    }
+                }
+                if (!detailed.empty()) chosen.swap(detailed);
+            }
+            return chosen.empty()?nullptr:maskBitmap(env,chosen);
+        }
+        if (heldSubject) {
+            // Reuse the encoder with a tight box. Standard expansion restores
+            // saliency pixels and could bring the surrounding hands back.
+            const std::vector<float> box{left*2.f,top*2.f,(right+1)*2.f,(bottom+1)*2.f};
+            if (!putPrompt(stage,box) || stage.graph->runSession(stage.run)!=MNN::NO_ERROR) return nullptr;
+            auto masks = stage.get("masks",3*256*256), scores = stage.get("scores",3);
+            if (masks.empty() || scores.empty()) return nullptr;
+            float best = 0;
+            std::vector<float> selected;
+            for (int k = 0; k < 3; ++k) {
+                auto candidate = resizedMask(masks.data()+k*256*256);
+                if (scores[k] > best && eatvision::supportsHeldSubject(old,candidate,scores[k])) {
+                    selected.swap(candidate);
+                    best = scores[k];
+                }
+            }
+            focusedRefinement = !selected.empty();
+            return selected.empty() ? nullptr : maskBitmap(env,selected);
+        }
         float best=.7f;std::vector<float> selected;
+        std::vector<int> distanceToForeground;
+        bool rejectedExpansion = false;
         for(float margin:{.04f,.08f}) {
             // MNN can alias inputs with intermediate workspace. Restore every
             // feature tensor for each prompt, not only the changed box.
             if(!stage.put("embedding",embedding)||!stage.put("high0",high0)||!stage.put("high1",high1))return nullptr;
             std::vector<float> box={std::max(0.f,left*2-margin*1024),std::max(0.f,top*2-margin*1024),
                 std::min(1023.f,(right+1)*2+margin*1024),std::min(1023.f,(bottom+1)*2+margin*1024)};
-            if(!stage.put("box",box)||stage.graph->runSession(stage.run)!=MNN::NO_ERROR)continue;
+            if(!putPrompt(stage,box)||stage.graph->runSession(stage.run)!=MNN::NO_ERROR)continue;
             auto masks=stage.get("masks",3*256*256),scores=stage.get("scores",3);
             if(masks.empty()||scores.empty())continue;
             for(int candidate=0;candidate<3;candidate++) {
@@ -278,7 +421,60 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_ref
                 float ratio=float(area)/count;
                 TRACE("candidate %.2f %d score %.3f coverage %.4f area %.4f",margin,candidate,scores[candidate],float(covered)/count,ratio);
                 if(float(covered)/count<.94f||ratio<1.12f||ratio>2.3f||area>512*512*.85)continue;
+                if (distanceToForeground.empty()) distanceToForeground = eatvision::foregroundDistances(old, 512);
+                if (!eatvision::expansionStaysNearForeground(distanceToForeground, alpha, count)) {
+                    rejectedExpansion = true;
+                    continue;
+                }
                 best=scores[candidate];selected.swap(alpha);
+            }
+        }
+        std::vector<float> correction;
+        float correctionScore=.85f;
+        for(float margin:{0.f,.04f}) {
+            std::array<float,4> bounds{std::max(0.f,left*2-margin*1024),std::max(0.f,top*2-margin*1024),
+                    std::min(1023.f,(right+1)*2+margin*1024),std::min(1023.f,(bottom+1)*2+margin*1024)};
+            auto point=eatvision::interiorPoint(old,512,bounds);
+            std::vector<float> box(bounds.begin(),bounds.end());
+            if(!stage.put("embedding",embedding)||!stage.put("high0",high0)||!stage.put("high1",high1)
+                    ||!putPrompt(stage,box,&point)||stage.graph->runSession(stage.run)!=MNN::NO_ERROR)continue;
+            auto masks=stage.get("masks",3*256*256),scores=stage.get("scores",3);
+            if(masks.empty()||scores.empty())continue;
+            for(int candidate=0;candidate<3;candidate++) {
+                if(scores[candidate]<correctionScore)continue;
+                auto alpha=resizedMask(masks.data()+candidate*256*256);
+                auto adjusted=eatvision::correctedCandidate(old,alpha,scores[candidate]);
+                if(!adjusted.empty()){correctionScore=scores[candidate];correction.swap(adjusted);}
+            }
+        }
+        if(!correction.empty()) {
+            focusedRefinement=true;
+            return maskBitmap(env,correction);
+        }
+        if (selected.empty() && rejectedExpansion) {
+            // Retry with the same image features and the original tight bounds.
+            const std::vector<float> box{float(left * 2), float(top * 2),
+                    float(std::min(1023, (right + 1) * 2)), float(std::min(1023, (bottom + 1) * 2))};
+            if (stage.put("embedding", embedding) && stage.put("high0", high0) && stage.put("high1", high1)
+                    && putPrompt(stage, box) && stage.graph->runSession(stage.run) == MNN::NO_ERROR) {
+                auto masks = stage.get("masks", 3 * 256 * 256);
+                auto scores = stage.get("scores", 3);
+                if (!masks.empty() && !scores.empty()) {
+                    std::vector<float> trimmed;
+                    float trimScore = .90f;
+                    for (int candidate = 0; candidate < 3; candidate++) {
+                        if (scores[candidate] < trimScore) continue;
+                        auto alpha = resizedMask(masks.data() + candidate * 256 * 256);
+                        if (eatvision::isConservativeTrim(old, alpha, scores[candidate])) {
+                            trimScore = scores[candidate];
+                            trimmed.swap(alpha);
+                        }
+                    }
+                    if (!trimmed.empty()) {
+                        focusedRefinement = true;
+                        return maskBitmap(env, trimmed);
+                    }
+                }
             }
         }
         if(selected.empty()) {
@@ -289,7 +485,7 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_ref
             if(!stage.put("embedding",embedding)||!stage.put("high0",high0)||!stage.put("high1",high1))return nullptr;
             std::vector<float> box={float(subject.left*2),float(subject.top*2),
                 float(std::min(1023,(subject.right+1)*2)),float(std::min(1023,(subject.bottom+1)*2))};
-            if(!stage.put("box",box)||stage.graph->runSession(stage.run)!=MNN::NO_ERROR)return nullptr;
+            if(!putPrompt(stage,box)||stage.graph->runSession(stage.run)!=MNN::NO_ERROR)return nullptr;
             auto masks=stage.get("masks",3*256*256),scores=stage.get("scores",3);
             if(masks.empty()||scores.empty())return nullptr;
             float focusBest=.85f;
@@ -337,4 +533,18 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_ref
         for(int i=0;i<512*512;i++)colors[i]=(int(std::max(solid[i]?selected[i]:0.f,old[i])*255)<<24)|0x00ffffff;
         return alphaBitmap(env,colors,512,512);
     }catch(...){if(imageLocked)AndroidBitmap_unlockPixels(env,bitmap);if(maskLocked)AndroidBitmap_unlockPixels(env,baseline);return nullptr;}
+}
+
+extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_refineFood(
+        JNIEnv* env,jclass,jobject bitmap,jobject baseline,jstring encoderPath,jstring decoderPath,jboolean heldSubject) {
+    return refineFoodImpl(env,bitmap,baseline,encoderPath,decoderPath,nullptr,heldSubject == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jobject JNICALL Java_com_eatrecord_app_FoodCutoutEngine_selectFood(
+        JNIEnv* env,jclass,jobject bitmap,jobject baseline,jstring encoderPath,jstring decoderPath,
+        jfloat left,jfloat top,jfloat right,jfloat bottom) {
+    if(!std::isfinite(left)||!std::isfinite(top)||!std::isfinite(right)||!std::isfinite(bottom)
+            ||left<0||top<0||right>1||bottom>1||right-left<.02f||bottom-top<.02f)return nullptr;
+    std::array<float,4> box{left*1024,top*1024,std::min(1023.f,right*1024),std::min(1023.f,bottom*1024)};
+    return refineFoodImpl(env,bitmap,baseline,encoderPath,decoderPath,&box);
 }

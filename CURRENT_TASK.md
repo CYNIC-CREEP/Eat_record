@@ -1,18 +1,14 @@
 # 当前任务
 
-更新于2026-11-17，Asia/Shanghai。
+更新于 2026-12-16，Asia/Shanghai。
 
-## 已完成
+## 0.6.4 正式版
 
-- 0.6.3/code213正式版已发布。右侧按钮的简笔上端略延长，右侧四角星略放大。
-- 发布提交8fe5427及v0.6.3标签已推送，GitHub为正式latest。两处OpenList更新清单、版本目录、同提交源码及相关资料均已同步，百度项目索引与归档清单已更新。
-- GitHub附件、原位置应用只读下载及百度游客下载均通过完整SHA256核对。APK摘要为`705a910c88e1acc5d9ebfb813f9e8fa852e2af26e41b222455e7ec0f621aa3d3`。
-- JVM、-NoUpload构建、验包和最终普通包模拟器底栏／菜单检查通过，签名与构建输入复核一致。
+用户已要求把 Beta 13 的调整版发布到 GitHub 和 OpenList 的百度、蓝奏两处挂载。正式版版本码 227，包名、签名及用户数据兼容策略沿用上版。正式包 `dist/EatRecord-0.6.4.apk` 的 SHA-256 为 `e67f3a515289ed97caa059016ae5b90c35f5c4c8db7279413e1ebb6087192953`。
 
-## 后续
-
-等待用户正式版安装反馈。魅族21本轮实机动画观感仍由用户复核，游客字体首次下载、更新弹窗及GitHub外部入口的设备验收继续按专项计划记录。
-
-本轮回下载缓存清理被自动审批以blocked by policy拒绝，临时文件仍在build/publish063，本机cleanup.json记录占用情况。
-
-发布产物、源码摘要、双位置校验和验收范围见[V063_PUBLISH_REPORT.md](V063_PUBLISH_REPORT.md)。前序七项优化及设备专项见[V063_BETA10_REPORT.md](V063_BETA10_REPORT.md)，游客迁移剩余项见[DISTRIBUTION_MIGRATION_PLAN.md](DISTRIBUTION_MIGRATION_PLAN.md)。
+- 右上折痕使用 45° 直线与直角，保留原尺寸和点击编辑当天记录的热区。底栏足迹采用带书签的合拢书本。
+- 多图与拖动、手持食物抠图、首页热量与营养、周报、收藏和设置动效已汇入正式版。旧图可在餐食详情的更多操作中重新抠图。自动抠图与营养估算独立。
+- 安装包证据见 [交付核验](V064_DELIVERY_REPORT.md)，更新内容见 [更新说明](RELEASE_NOTES_0.6.4.md)，本地构建与设备记录位于 build/publish064。专用模拟器已恢复原设置并关闭。
+- 此为发布提交，线上发布和完整附件回下载结果另行记录。发布前最后核验的线上版本为 [0.6.3](V063_PUBLISH_REPORT.md)。根目录清单仅在对应渠道的附件全部回下载通过后切换。
+- GitHub 备用通道须同时提供正式 APK 和带摘要的 update.json，旧客户端不会自动获得备用检测功能。
+- 后续按[计划](NEXT_STEPS_0.6.4.md)评估长收藏、设置动效及周报首次索引。未来版本的上传仍须另获授权。构建使用 build.ps1 -NoUpload，发布流程见 RELEASE_PROCESS.md。

@@ -62,7 +62,7 @@ Get-FileHash -LiteralPath $TaskApk -Algorithm SHA256
 
 beta.10的同一JVM入口包含MealTextSaveTest、ShareImageTransactionTest和DiaryProjectionIndexTest，覆盖持久化重试／并发合并、导出失败清理及增量投影。设备检查与JVM逻辑结果分别记入本轮报告。
 
-不要按dist最新mtime挑包，容易误选QA或旧版本。Verifier检查四抠图模型、默认小赖字体、固定运行库摘要、双ARM ABI/依赖闭包、许可证、随包教程、300MiB预算及QA隔离。beta.32起的视觉模块含8个双ARM库／6个固定运行库摘要，0.6.3-beta.3的Compose底栏另有2个固定graphics-path库，禁止退役营养识别类、模型声明／参考表、eatoffline或LLM专属库，以及旧SAM/ONNX、权重和QA夹具。
+不要按dist最新mtime挑包，容易误选QA或旧版本。Verifier检查四抠图模型、默认小赖字体、固定运行库摘要、双ARM ABI/依赖闭包、许可证、随包教程、200MB预算及QA隔离。构建与验包统一按200000000 bytes计算硬上限，构建从180000000 bytes开始预警。beta.32起的视觉模块含8个双ARM库／6个固定运行库摘要，0.6.3-beta.3的Compose底栏另有2个固定graphics-path库，禁止退役营养识别类、模型声明／参考表、eatoffline或LLM专属库，以及旧SAM/ONNX、权重和QA夹具。
 
 另用实际选定Build Tools核对：
 
@@ -158,6 +158,21 @@ QA会改写日记/设置，不在用户日常手机运行，不发布。Android 
 
 ## 6. Git与GitHub（须另行授权）
 
+### 6.1 本地准备 GitHub 更新清单
+
+在提交前，按第 3 节核对签名、版本和验包结果。将已验收普通包按原字节复制为 `dist/EatRecord-<versionName>.apk`，准备同版的 `server/update.json` 和 `server/guest-update.json`，并保持各自的 dist 副本一致。手工审阅两份清单的非空说明数组、正式 GitHub 下载地址和各自的网盘路径。
+
+```powershell
+$Tag = "v<versionName>"
+$Aapt2 = "<本次构建使用的 Build Tools 目录>/aapt2.exe"
+python .\scripts\prepare_github_update.py --tag $Tag --aapt2 $Aapt2
+if ($LASTEXITCODE -ne 0) { throw "GitHub update preparation failed" }
+```
+
+请替换模板中的版本与目录。脚本只在本地生成 `build/github-release/v<versionName>/update.json`，拒绝 Beta、标签与 Manifest 或最新 ReleaseNotes 版本不符、APK 包名或版本不符、可调试及 QA 包。它会调用 `verify-food-apk.py`，按实际 APK 的字节数和 SHA-256 交叉核对两份网盘清单。只导出 `versionCode`、`versionName`、`apkName`、`apkSize`、`sha256`、`apkUrl` 和 `notes`，不带网盘路径。清单采用无 BOM 的 UTF-8，最多 262144 字节。若同版本已有不同内容，先停下核实并保留原件。离线测试可运行 `python -B .\scripts\test-github-update.py`。
+
+### 6.2 授权后提交、打标签及发布
+
 ```text
 git add <逐个审查后明确列出的文件>
 git commit -m "<描述>"
@@ -168,14 +183,6 @@ git push origin v<versionName>
 
 不git add .，不强移标签、不强推。origin见PROJECT_CONTEXT；本地tracking信息不证明远端实时状态。
 
-普通包复制成无-debug正式附件名后再创建Release；重命名不改变证书或调试属性：
-
-```text
-gh release create v<versionName> <普通APK附件路径> --target <已确认提交> --title "<标题>" --notes-file <已审查说明文件>
-```
-
-这是已有渠道的操作模板，不是已发布证据；若版本/附件已存在先检查，不擅自clobber。
-
 源码ZIP由审查后的发布提交生成，不压缩整个工作目录：
 
 ```text
@@ -184,11 +191,28 @@ git archive --format=zip --prefix=EatRecord-<versionName>/ --output=dist/EatReco
 
 提交前审查明确文件清单；压缩后再检查签名、本机凭据、浏览器会话、缓存、用户数据及QA产物均未包含。先上传草稿附件并核对大小/摘要，再发布为正式Release，回下载APK计算SHA256；核对标签实际指向发布提交。收尾文档可以另作后续提交，不移动已发布标签。Git推送连接失败时先查远端是否已接收，再重试；如需代理，仅对本次命令使用本机已配置的代理，不记录认证信息或永久改网络设置。
 
+APK与同提交源码ZIP确定后生成SHA256SUMS清单，记录原文件名和完整SHA256。已上传清单须保留原字节，仓库通过.gitattributes中的dist/SHA256SUMS-*.txt规则保全其换行，避免检出后改变清单自身摘要。
+
+在上述源码 ZIP 与 SHA256SUMS 准备好后，上传前再用同一标签只读复核清单。任何一步失败都暂停发布。
+
+```powershell
+python .\scripts\prepare_github_update.py --tag $Tag --aapt2 $Aapt2 --check
+if ($LASTEXITCODE -ne 0) { throw "GitHub update verification failed" }
+```
+
+已核对远端标签和目标提交、确认该版本尚无 Release 后，按以下模板创建草稿，同一版本的四项附件一起上传。旧版 `build/publish063` 脚本写死了三项附件，不能直接沿用。
+
+```text
+gh release create v<versionName> dist/EatRecord-<versionName>.apk build/github-release/v<versionName>/update.json dist/EatRecord-<versionName>-source.zip dist/SHA256SUMS-<versionName>.txt --verify-tag --draft --title "<标题>" --notes-file <已审查说明文件>
+```
+
+草稿和公开后均核对四个附件的名称、大小与摘要，并按原字节完整回下载。清单附件固定为 `update.json`，不可上传网盘用的 `dist/update.json`。确认两个更新附件的 `state` 为 `uploaded`，`digest` 为相应的 `sha256:<摘要>`，`browser_download_url` 指向 `https://github.com/CYNIC-CREEP/Eat_record/releases/download/v<versionName>/` 下的同名附件。发布为最新正式版后，匿名读取 `https://api.github.com/repos/CYNIC-CREEP/Eat_record/releases/latest`，核对标签、正式状态以及清单与 APK 的对应关系。若版本或附件已存在先检查，禁止未经授权覆盖。
+
 ## 7. OpenList与其他上传（须另行授权）
 
 - 脚本：`scripts/publish-openlist.ps1`；支持BaseUrl、RemoteRoot、ArtifactSuffix、SkipBuild及从OPENLIST_USERNAME/OPENLIST_PASSWORD环境变量读取管理员凭据。只记录变量名，不写真实值或带凭据命令。
 - 旧脚本默认管理端点仍为HTTP，不直接采用。2026-10-29已确认管理HTTPS入口为 `https://pan.freefeng.icu`，管理挂载根 `/lanzou/Myapp/eat record`，用户提供的本机管理凭据可用；应用只读账号base_path为 `/lanzou/Myapp`，其请求路径是 `/eat record`。登录域名相同不代表两类账号路径相同，不在文档/Git写入真实凭据。
-- 该脚本仍保留全工作目录压缩、复用旧notes、删除同名文件/退休字体及上传额外服务文件等旧行为，尚未实现下述安全流程，不能直接作为当前发布入口。最近0.6.2的执行辅助程序／证据位于被Git忽略的build/publish062，0.6.1和0.6.0历史实现分别位于build/publish061和build/publish060；这些仅属本机产物，新检出环境不能假定存在。不可不审查便复用脚本中的固定版本、暂存／备份名称或缓存路径。0.6.2执行证据见V062_PUBLISH_REPORT.md，0.6.1历史证据见V061_PUBLISH_REPORT.md。
+- 该脚本仍保留全工作目录压缩、复用旧notes、删除同名文件/退休字体及上传额外服务文件等旧行为，尚未实现下述安全流程，不能直接作为当前发布入口。各版执行依据见对应发布报告，当前状态以CURRENT_TASK.md为准。0.6.3的本机辅助程序及证据位于被Git忽略的build/publish063，结果见[V063_PUBLISH_REPORT.md](V063_PUBLISH_REPORT.md)。历史执行目录包括build/publish060、publish061和publish062。这些仅属本机产物，新检出环境不能假定存在。复用前须审查固定版本、暂存／备份名称、路径、访问上下文和副作用。
 - 当前流程：明确本版说明和server/update.json，保持dist/update.json字节一致；先上传到不参与版本扫描的临时目录，回下载核对APK/源码及必要文档，再启用正式版本目录。普通包可同时提供正式名和同字节-debug兼容文件名，后者用于目录扫描回退，不能使用QA包。
 - 最后切换共享教程与update.json：新文件先上传并校验，旧文件改名保留，再切换新文件；失败时恢复旧文件。只替换本版必要文档，不删除既有版本、字体或部署无关云服务。
 - 通过应用只读账号验证相对路径的清单与安装包；检查versionCode/versionName、notes、下载路径和实际字节。更新清单可保留旧绝对路径，由AppDownloadClient映射到只读目录，并提供已验证的GitHub附件作为回退。

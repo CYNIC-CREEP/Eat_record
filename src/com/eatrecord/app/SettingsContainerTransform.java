@@ -115,6 +115,11 @@ final class SettingsContainerTransform {
         final ArrayList<View> changed=new ArrayList<>();
         final ArrayList<PaperBackground> papers=new ArrayList<>();
         void disable(View view){
+            if (view.getVisibility() != View.VISIBLE) return;
+            if (view.getParent() instanceof RootPagePager) {
+                RootPagePager pager = (RootPagePager) view.getParent();
+                if (view.getX() >= pager.getWidth() || view.getX() + view.getWidth() <= 0) return;
+            }
             if(view.getBackground() instanceof PaperComponents.Paper){
                 PaperBackground paper=new PaperBackground(view);papers.add(paper);paper.hide();
             }
@@ -372,6 +377,8 @@ final class SettingsContainerTransform {
         final ArrayList<ViewState> views=new ArrayList<>();
         NavigationTransitionHistory.Entry entry;
         boolean navigation;
+        private Choreographer.FrameCallback navigationFrame;
+
         Session(boolean opening,int color,Drawable paper,float expansion,RectF from,float fromRadius,RectF fromSource,int variant){this.opening=opening;this.color=color;this.paper=paper;this.expansion=expansion;initial=expansion;this.from=from;this.fromRadius=fromRadius;this.fromSource=fromSource;this.variant=variant;cardColor=color;}
         boolean anchor(View row){
             if(row==null||row.getWidth()<=0||row.getHeight()<=0||!row.isAttachedToWindow())return false;
@@ -404,16 +411,29 @@ final class SettingsContainerTransform {
                     if(!anchor(target)){trace("fallback: invalid returning anchor");clear();return;}
                     source=measureSource(target,this);parentHeader=measureHeader();row=captureView(target);parent=captureHost(target,this);
                 }
-                if(row==null||page==null||parent==null||content==null||source==null){clear();return;}
-                if(variant!=SettingsContainerMath.LOCAL_B&&(revealAt(end,0,content.body)<.999f
-                        ||revealAt(end,0,content.header.ink)<.999f)){clear();return;}
+                if (row == null || page == null || parent == null || content == null || source == null) {
+                    trace("fallback: incomplete capture or missing header");
+                    clear();
+                    return;
+                }
+                if (variant != SettingsContainerMath.LOCAL_B && (revealAt(end, 0, content.body) < .999f
+                        || revealAt(end, 0, content.header.ink) < .999f)) {
+                    trace("fallback: unsafe bounds " + content.body + " header=" + content.header.ink);
+                    clear();
+                    return;
+                }
                 showRealChildren(false);
                 recycle(preparationFrame);preparationFrame=null;
                 parent.prepareToDraw();row.prepareToDraw();page.prepareToDraw();
                 if(layer==null){
                     layer=new Layer(this);layer.layout(0,0,width,height);host.getOverlay().add(layer);
                 }
-                ready=true;update(expansion);
+                ready = true;
+                update(expansion);
+                if (navigation) {
+                    startNavigation();
+                    return;
+                }
                 animator=ValueAnimator.ofFloat(expansion,opening?1:0);
                 animator.setDuration(Math.max(1,Math.round(SettingsContainerMath.duration(variant)*Math.abs((opening?1:0)-expansion))));
                 animator.setInterpolator(variant==SettingsContainerMath.LOCAL_B?new android.view.animation.LinearInterpolator():SettingsContainerMath::ease);
@@ -421,6 +441,40 @@ final class SettingsContainerTransform {
                 animator.addListener(new AnimatorListenerAdapter(){@Override public void onAnimationEnd(Animator a){if(current==Session.this)clear();}});
             }catch(OutOfMemoryError|RuntimeException unavailable){trace("capture fallback: "+unavailable.getClass().getSimpleName());if(current==this)clear();}
         }
+        private void startNavigation() {
+            float destination = opening ? 1f : 0f;
+            double duration = PageCrossfade.scaledDurationSeconds(host, SettingsContainerMath.duration(variant))
+                    * Math.abs(destination - initial);
+            if (duration <= 0d) {
+                clear();
+                return;
+            }
+            // Pace the expanding edges like the book and root pager. Time spent preparing
+            // or uploading a slow frame must not skip the middle of the transition.
+            AnimationFrameClock clock = new AnimationFrameClock(AnimationFrameClock.MAX_PRESENTED_SECONDS);
+            clock.start(System.nanoTime());
+            navigationFrame = new Choreographer.FrameCallback() {
+                private double elapsed;
+
+                @Override public void doFrame(long timeNanos) {
+                    if (current != Session.this || navigationFrame != this) return;
+                    if (!sameChildren() || !host.isAttachedToWindow() || !ValueAnimator.areAnimatorsEnabled()) {
+                        clear();
+                        return;
+                    }
+                    elapsed += clock.advance(timeNanos);
+                    if (elapsed >= duration) {
+                        clear();
+                        return;
+                    }
+                    float eased = SettingsContainerMath.ease((float) (elapsed / duration));
+                    update(SettingsContainerMath.lerp(initial, destination, eased));
+                    Choreographer.getInstance().postFrameCallback(this);
+                }
+            };
+            Choreographer.getInstance().postFrameCallback(navigationFrame);
+        }
+
         boolean sameChildren(){if(host.getChildCount()!=views.size())return false;for(ViewState v:views)if(v.view.getParent()!=host)return false;return true;}
         float revealAt(RectF frame,float corner,RectF content){
             return SettingsContainerMath.contentReveal(frame.left,frame.top,frame.right,frame.bottom,corner,
@@ -453,6 +507,10 @@ final class SettingsContainerTransform {
             if(layer!=null)layer.invalidate();host.invalidate();
         }
         void release(){
+            if (navigationFrame != null) {
+                Choreographer.getInstance().removeFrameCallback(navigationFrame);
+                navigationFrame = null;
+            }
             if(layer!=null){
                 if(beginMotion!=null)layer.removeCallbacks(beginMotion);
                 if(captureAfterDraw!=null)layer.removeCallbacks(captureAfterDraw);
@@ -599,7 +657,7 @@ final class SettingsContainerTransform {
                 return;
             }
             if(s.parent==null)return;
-            if(s.beginMotion==null){s.beginMotion=()->{if(current==s&&s.animator!=null)s.animator.start();};postOnAnimation(s.beginMotion);}
+            if(!s.navigation && s.beginMotion==null){s.beginMotion=()->{if(current==s&&s.animator!=null)s.animator.start();};postOnAnimation(s.beginMotion);}
             if(s.variant==SettingsContainerMath.LOCAL_B){drawLocal(canvas,s);return;}
             // Real page roots are hidden; the original root Paper remains underneath.
             // Leave it visible instead of recording thousands of duplicate paper dots

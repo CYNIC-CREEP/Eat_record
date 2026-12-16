@@ -19,6 +19,7 @@ final class BookShelfWindow extends LinearLayout {
     private final Map<Integer,View> live=new HashMap<Integer,View>();
     private final Rect visible=new Rect();
     private boolean rebuilding,queued;
+    private int firstVisibleRow = -1, endVisibleRow = -1;
     private Runnable onWindowChanged;
     private ViewTreeObserver scrollObserver;
     private final Runnable refresh=()->{queued=false;if(isAttachedToWindow())updateWindow();};
@@ -59,7 +60,9 @@ final class BookShelfWindow extends LinearLayout {
         rebuild(first,end);
     }
     private void rebuild(int first,int end){
-        if(rebuilding)return;rebuilding=true;
+        // The observer also fires for scrolls elsewhere in the same window.
+        if (rebuilding || first == firstVisibleRow && end == endVisibleRow) return;
+        rebuilding = true;
         try{
             for(Integer key:new java.util.ArrayList<Integer>(live.keySet()))if(key<first||key>=end){View old=live.remove(key);removeViewInLayout(old);}
             for(int i=first;i<end;i++)if(!live.containsKey(i)){
@@ -68,7 +71,11 @@ final class BookShelfWindow extends LinearLayout {
                 live.put(i,child);
                 addViewInLayout(child,insertion,new LinearLayout.LayoutParams(horizontal?adapter.extent(i):-1,horizontal?crossExtent:adapter.extent(i)),true);
             }
-            measureAndPlace();if(onWindowChanged!=null)onWindowChanged.run();invalidate();
+            firstVisibleRow = first;
+            endVisibleRow = end;
+            measureAndPlace();
+            if (onWindowChanged != null) onWindowChanged.run();
+            invalidate();
         }finally{rebuilding=false;}
     }
     private void measureAndPlace(){

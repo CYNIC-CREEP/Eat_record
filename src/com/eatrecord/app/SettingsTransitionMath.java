@@ -2,8 +2,8 @@ package com.eatrecord.app;
 
 /** Time-coordinate inversion for the requested two-piece Bezier. No navigation or Android state. */
 final class SettingsTransitionMath {
-    static final int DURATION_MS=450;
-    static final float TRAVEL=.25f;
+    static final int DURATION_MS=280;
+    static final float TRAVEL=.12f;
     static float bounded(float u){return Float.isFinite(u)?Math.max(0,Math.min(1,u)):0;}
     static float ease(float progress){
         double x=bounded(progress);if(x==0||x==1)return (float)x;

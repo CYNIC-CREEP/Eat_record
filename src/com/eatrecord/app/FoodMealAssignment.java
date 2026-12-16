@@ -53,11 +53,7 @@ final class FoodMealAssignment {
         destination.remove("skipped");
         source.put("foodItems", remaining);
 
-        Set<String> linkedFiles = new LinkedHashSet<>();
-        for (String field : new String[]{"sourcePhoto", "cutoutFile"}) {
-            String file = selected.optString(field);
-            if (NutritionStore.safeName(file)) linkedFiles.add(file);
-        }
+        Set<String> linkedFiles = FoodPhotos.media(selected);
         for (String arrayKey : new String[]{"photos", "stickers"}) {
             JSONArray previous = source.optJSONArray(arrayKey), kept = new JSONArray();
             JSONArray accepted = destination.optJSONArray(arrayKey);
@@ -93,13 +89,12 @@ final class FoodMealAssignment {
     private static boolean referenced(JSONArray items, String file) {
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
-            if (item != null && (file.equals(item.optString("sourcePhoto"))
-                    || file.equals(item.optString("cutoutFile")))) return true;
+            if (FoodPhotos.angle(item, file) != null) return true;
         }
         return false;
     }
 
-    private static void removeStackLinks(JSONObject meal, String key, Set<String> removed) {
+    static void removeStackLinks(JSONObject meal, String key, Set<String> removed) {
         JSONObject stacks = meal.optJSONObject(key);
         JSONArray names = stacks == null ? null : stacks.names();
         for (int i = 0; names != null && i < names.length(); i++) {

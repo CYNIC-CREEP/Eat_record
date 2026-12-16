@@ -65,6 +65,7 @@ import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.AdapterView;
@@ -173,6 +174,13 @@ public class MainActivity extends Activity {
                 showPhotoViewer(date,meal,file,current,ready);
             }
             public void processing(String date, String meal, String source) { showFoodProcessing(date, meal, java.util.Collections.singletonList(source)); }
+            public void addAngles(String date, String meal, String id) {
+                pendingFoodAttachment = id;
+                launchInternalFoodCapture(date, meal, false);
+            }
+            public void estimateAngle(String date, String meal, String id, String source) {
+                stageFoodEstimateReview(date, meal, id, source);
+            }
         });
         return foodUi;
     }
@@ -199,7 +207,15 @@ public class MainActivity extends Activity {
                 if (first != null) {
                     String date = first.optString("draftDate"), meal = first.optString("draftMeal");
                     List<String> sameMeal = new ArrayList<String>();
-                    for (String source : pending) { JSONObject item = FoodDraftStore.item(this, source); if (item != null && date.equals(item.optString("draftDate")) && meal.equals(item.optString("draftMeal"))) sameMeal.add(source); }
+                    for (String source : pending) {
+                        JSONObject item = FoodDraftStore.item(this, source);
+                        if (item == null || !date.equals(item.optString("draftDate")) || !meal.equals(item.optString("draftMeal"))
+                                || !first.optString(FoodPhotos.ADD_TO).equals(item.optString(FoodPhotos.ADD_TO))) continue;
+                        if (!first.optString(FoodPhotos.REVIEW_FOR).isEmpty() || !item.optString(FoodPhotos.REVIEW_FOR).isEmpty()) {
+                            if (!source.equals(pending.get(0))) continue;
+                        }
+                        sameMeal.add(source);
+                    }
                     showFoodProcessing(date, meal, sameMeal);
                 }
             }
@@ -241,12 +257,9 @@ public class MainActivity extends Activity {
     private static final int MAX_JSON_RESPONSE_CHARS = 4 * 1024 * 1024;
     private final AppDownloadClient appDownloads = new AppDownloadClient();
     private long updateCheckGeneration;
-    private boolean updateCheckRunning;
-    private static final String OPENLIST_APP_ROOT = AppDownloadClient.ROOT;
-    private static final String OPENLIST_UPDATE_JSON_PATH = OPENLIST_APP_ROOT + "/update.json";
-    private static final String GUEST_UPDATE_JSON_PATH = AppDownloadClient.GUEST_ROOT + "/update.json";
-    private static final String PROJECT_GITHUB_URL = "https://github.com/CYNIC-CREEP/Eat_record";
-    private static final String OPENLIST_APP_PAGE = AppDownloadClient.BASE + "/eat%20record";
+    private Thread updateCheckWorker;
+    private final AppDownloadClient updateDownloads = new AppDownloadClient(3500, 4000);
+    private static final String PROJECT_GITHUB_URL = AppUpdateFeed.PROJECT;
     private static final String TAG_BOOK_NOTEBOOK_PAGE = "book_detail_notebook_page";
     private static final int AI_STICKER_CANDIDATE_COUNT = 4;
     private static final String[] TAB_TITLES = {"今日", "足迹", "日历", "我"};
@@ -392,6 +405,7 @@ public class MainActivity extends Activity {
     private int textureMode = 0;
     private String pendingPhotoDate;
     private String pendingPhotoMeal;
+    private String pendingFoodAttachment = "";
     private Uri pendingMealCameraUri;
     private Uri pendingSharedStickerUri;
     private boolean inPreferencesPage = false;
@@ -405,6 +419,8 @@ public class MainActivity extends Activity {
     private boolean inFavoriteRecordsPage = false;
     private boolean favoriteRecordsFromBooks;
     private boolean inInterfaceLayoutPage = false;
+    private boolean interfaceLayoutFromPreferences;
+    private boolean homeCardTouch;
     private boolean inMoreSettingsPage = false;
     private boolean inSmartAssistantPage = false;
     private String smartAssistantSection = "";
@@ -500,14 +516,23 @@ public class MainActivity extends Activity {
     }
     private boolean rootPagesDirty;
     private String rootPagesDay;
+    private TodayPaperView placingFood;
+    private boolean foodPlacementDaysChanged;
+    private int todayStatusInset;
+    private static final int HOME_PAPER_GAP_DP = 18;
+    private TodayEmptyGreeting homeGreeting = TodayEmptyGreeting.at(0);
     private final SharedPreferences.OnSharedPreferenceChangeListener rootDataListener=(store,key)->{
+        if(DATA_KEY.equals(key)&&placingFood!=null){
+            foodPlacementDaysChanged=true;
+            return;
+        }
         if(DATA_KEY.equals(key)||PROFILE_KEY.equals(key))invalidateRootPages();
     };
     private final Runnable refreshRootPages=new Runnable(){public void run(){
         if(rootStopped||!rootPagesDirty||!rootPagesVisible()||isFinishing()||isDestroyed())return;
         if(mediaPreviewActive()||circularThemeReveal!=null||advisorVisible())return;
         View day=content.findViewWithTag("today_day_pager"),calendar=content.findViewWithTag("home_calendar");
-        if(windowTouchActive||bookOpeningOverlay!=null||rootPager.isInteracting()||pageCrossfade!=null&&pageCrossfade.active()||activeGlassDialogCount>0||activeOverlay!=null||foodProcessing!=null||!editingMediaItems.isEmpty()||getCurrentFocus() instanceof EditText||!hasWindowFocus()
+        if(windowTouchActive||placingFood!=null||bookOpeningOverlay!=null||rootPager.isInteracting()||pageCrossfade!=null&&pageCrossfade.active()||activeGlassDialogCount>0||activeOverlay!=null||foodProcessing!=null||!editingMediaItems.isEmpty()||getCurrentFocus() instanceof EditText||!hasWindowFocus()
                 ||day instanceof TodayDayPager&&((TodayDayPager)day).isInteracting()
                 ||calendar instanceof HomeCalendarView&&((HomeCalendarView)calendar).isInteracting()){
             root.postDelayed(this,120);return;
@@ -565,6 +590,9 @@ public class MainActivity extends Activity {
         final long generation=++rootPagerGeneration;
         RootPagePager created=new RootPagePager(this,pages,rootIndex(currentTab),new RootPagePager.Listener(){
             public boolean canOwnInput(){return !navPageTransition;}
+            public ScrollView arrivingScroll() {
+                return currentTab == 1 || currentTab == 3 ? currentPageScroll() : null;
+            }
             public void onProgress(float position){if(installed[0]!=null&&generation==rootPagerGeneration&&installed[0]==rootPager)positionRootIndicator(position);}
             public void onRelease(int index,float velocityPagesPerSecond){
                 if(generation!=rootPagerGeneration||installed[0]!=rootPager||!rootPagesVisible())return;
@@ -621,8 +649,7 @@ public class MainActivity extends Activity {
     }
     private void positionAdvisorControl(View button,float alpha,float position){
         if(composeBottomBar!=null){
-            composeBottomBar.update(effectiveNavTab(),false,accent,UiTokens.card(nightDecoration()),
-                    UiTokens.ink(nightDecoration()),UiTokens.secondary(nightDecoration()),nightDecoration());
+            updateComposeBottomBar(false);
             return;
         }
         button.setVisibility(alpha>0?View.VISIBLE:View.GONE);button.setAlpha(alpha);button.setTranslationY(-position);button.setClickable(false);
@@ -648,7 +675,7 @@ public class MainActivity extends Activity {
         if(advisorVisible())return;
         if(!hasWindowFocus())return;
         View pager=content.findViewWithTag("today_day_pager"),calendar=content.findViewWithTag("home_calendar");
-        if(windowTouchActive||activeGlassDialogCount>0||activeOverlay!=null||foodProcessing!=null||rootPagesVisible()&&rootPager.isInteracting()||!editingMediaItems.isEmpty()||pageCrossfade!=null&&pageCrossfade.active()
+        if(windowTouchActive||placingFood!=null||activeGlassDialogCount>0||activeOverlay!=null||foodProcessing!=null||rootPagesVisible()&&rootPager.isInteracting()||!editingMediaItems.isEmpty()||pageCrossfade!=null&&pageCrossfade.active()
                 ||pager instanceof TodayDayPager&&((TodayDayPager)pager).isInteracting()
                 ||calendar instanceof HomeCalendarView&&((HomeCalendarView)calendar).isInteracting()){
             homeFoodRefreshHandler.postDelayed(this,80);return;
@@ -708,6 +735,7 @@ public class MainActivity extends Activity {
     private LiquidGlassBarLayout aiChatBar;
     private EditText aiQuestionInput;
     private long lastPageFlipSoundAt = 0L;
+    private MediaPlayer pageFlipPlayer;
     private final List<View> editingMediaItems = new ArrayList<View>();
     private final HashMap<View, ValueAnimator> mealPhotoBodyAnimators = new HashMap<View, ValueAnimator>();
     private int calendarSlideDirection = 0;
@@ -791,6 +819,7 @@ public class MainActivity extends Activity {
         prefs.registerOnSharedPreferenceChangeListener(rootDataListener);
         days = readJson(DATA_KEY);
         profile = readProfile();
+        chooseHomeGreeting();
 
         cleanupRetiredDownloadedFonts();
         applyNightModeOverride();
@@ -811,6 +840,11 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             if(circularThemeReveal!=null&&!circularThemeReveal.matchesSize(r-l,b-t))circularThemeReveal.finish();
+            updateHomeWindowSpacing();
+        });
+        root.setOnApplyWindowInsetsListener((view,insets)->{
+            view.post(this::updateHomeWindowSpacing);
+            return insets;
         });
         disableForceDark(root);
         root.setBackground(pageBackground());
@@ -932,9 +966,15 @@ public class MainActivity extends Activity {
     }
     @Override
     protected void onResume() {
-        super.onResume();rootStopped=false;
+        super.onResume();
+        boolean returning = rootStopped;
+        rootStopped=false;
         if(composeBottomBar!=null)composeBottomBar.setHostActive(true);
         if(startupRecoveryBlocked)return;
+        if (returning) {
+            chooseHomeGreeting();
+            if (rootPager != null) refreshHomeGreeting(rootPager.page(0));
+        }
         if (!foodReceiverRegistered) {
             IntentFilter filter = new IntentFilter(FoodAnalysisJobService.CHANGED);
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(foodReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -951,7 +991,7 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onStop(){cancelNotebookShare();if(composeBottomBar!=null)composeBottomBar.setHostActive(false);cancelUpdateCheck();if(startupRecoveryBlocked){super.onStop();return;}cancelPendingBookClose();rootStopped=true;if(rootPager!=null)rootPager.freeze();root.removeCallbacks(refreshRootPages);cancelPendingNavClick();windowTouchActive=false;homeFoodRefreshHandler.removeCallbacks(homeFoodRefresh);clearPeerPointer();if(pageCrossfade!=null)pageCrossfade.clear();finishPeerIndicator(effectiveNavTab());cancelThemeModeTransition();super.onStop();}
+    protected void onStop(){releasePageFlipSound();cancelNotebookShare();if(composeBottomBar!=null)composeBottomBar.setHostActive(false);cancelUpdateCheck();if(startupRecoveryBlocked){super.onStop();return;}cancelPendingBookClose();rootStopped=true;if(rootPager!=null)rootPager.freeze();root.removeCallbacks(refreshRootPages);cancelPendingNavClick();windowTouchActive=false;homeFoodRefreshHandler.removeCallbacks(homeFoodRefresh);clearPeerPointer();if(pageCrossfade!=null)pageCrossfade.clear();finishPeerIndicator(effectiveNavTab());cancelThemeModeTransition();super.onStop();}
     @Override public void onWindowFocusChanged(boolean focused){
         super.onWindowFocusChanged(focused);
         if(focused&&root!=null)root.post(()->refreshFoodMealAssignment());
@@ -1110,9 +1150,16 @@ public class MainActivity extends Activity {
         if(circularThemeReveal!=null)return true;
         if(event.getActionMasked()==MotionEvent.ACTION_DOWN){
             if(bookOpeningOverlay!=null&&bookOpeningOverlay.closing&&containsRawPoint(navHost,event.getRawX(),event.getRawY()))bookOpeningOverlay.finish();
-            windowTouchActive=true;if(rootPagesVisible()&&!dateKey(Calendar.getInstance()).equals(rootPagesDay))invalidateRootPages();}
+            windowTouchActive=true;if(rootPagesVisible()&&!dateKey(Calendar.getInstance()).equals(rootPagesDay))invalidateRootPages();
+            homeCardTouch=currentTab==0&&rootPagesVisible()&&!mediaPreviewActive()&&editingMediaItems.isEmpty()
+                    &&activeGlassDialogCount==0&&TodayDayPager.hitsHorizontalCard(content,event.getRawX(),event.getRawY());
+        }
         if(event.getActionMasked()==MotionEvent.ACTION_UP||event.getActionMasked()==MotionEvent.ACTION_CANCEL){
             windowTouchActive=false;if(homeFoodRefreshPending){homeFoodRefreshHandler.removeCallbacks(homeFoodRefresh);homeFoodRefreshHandler.postDelayed(homeFoodRefresh,80);}
+        }
+        if(homeCardTouch){
+            if(event.getActionMasked()==MotionEvent.ACTION_UP||event.getActionMasked()==MotionEvent.ACTION_CANCEL)homeCardTouch=false;
+            return super.dispatchTouchEvent(event);
         }
         if(advisorAttached()){
             View calendar=content.findViewWithTag("home_calendar");
@@ -1168,19 +1215,20 @@ public class MainActivity extends Activity {
             if(!moving&&nestedHorizontalAt(content,event.getRawX(),event.getRawY(),0))return false;
             peerTracking=true;peerExisting=moving;peerPointer=event.getPointerId(0);peerDownX=event.getRawX();peerDownY=event.getRawY();
             peerTracker=android.view.VelocityTracker.obtain();peerTracker.addMovement(event);
-            if(moving)rootPager.grab();return false;
+            // Do not pause the arriving list on DOWN. Grab the page only on horizontal intent.
+            return false;
         }
         if(!peerTracking)return false;
         if(peerTracker!=null)peerTracker.addMovement(event);
         if(action==MotionEvent.ACTION_POINTER_DOWN||event.findPointerIndex(peerPointer)<0){
             MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();
-            if(peerDragging||peerExisting)rootPager.release(0,true);
+            if(peerDragging)rootPager.release(0,true);
             clearPeerPointer();peerSwallow=action!=MotionEvent.ACTION_UP&&action!=MotionEvent.ACTION_CANCEL;return true;
         }
         float dx=event.getRawX()-peerDownX,dy=event.getRawY()-peerDownY;
         if(action==MotionEvent.ACTION_MOVE){
             int slop=Math.max(dp(10),android.view.ViewConfiguration.get(this).getScaledTouchSlop());
-            if(!peerDragging&&Math.abs(dy)>slop&&Math.abs(dy)>Math.abs(dx)*1.3f){if(peerExisting)rootPager.release(0,false);clearPeerPointer();return false;}
+            if(!peerDragging&&Math.abs(dy)>slop&&Math.abs(dy)>Math.abs(dx)*1.3f){clearPeerPointer();return false;}
             if(!peerDragging&&Math.abs(dx)>slop&&Math.abs(dx)>Math.abs(dy)*1.3f){
                 if(!peerExisting&&nestedHorizontalAt(content,peerDownX,peerDownY,dx<0?1:-1)){clearPeerPointer();return false;}
                 MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();clearHomeCollapseGesture();
@@ -1188,7 +1236,8 @@ public class MainActivity extends Activity {
                 if(!peerExisting&&((rootPager.position()<=0&&dx>0)||(rootPager.position()>=2&&dx<0))){
                     clearPeerPointer();peerSwallow=true;return true;
                 }
-                if(!peerExisting)rootPager.grab();peerDragging=true;
+                rootPager.grab();
+                peerDragging=true;
             }
             if(peerDragging)rootPager.drag(dx);return peerDragging;
         }
@@ -1196,7 +1245,6 @@ public class MainActivity extends Activity {
             boolean owned=peerDragging;float velocity=0;
             if(peerTracker!=null&&peerPointer>=0){peerTracker.computeCurrentVelocity(1000,android.view.ViewConfiguration.get(this).getScaledMaximumFlingVelocity());velocity=peerTracker.getXVelocity(peerPointer);}
             if(owned){if(action==MotionEvent.ACTION_UP)rootPager.drag(dx);rootPager.release(velocity,action!=MotionEvent.ACTION_UP);}
-            else if(peerExisting)rootPager.release(0,action!=MotionEvent.ACTION_UP);
             clearPeerPointer();return owned;
         }
         return peerDragging;
@@ -1392,7 +1440,7 @@ public class MainActivity extends Activity {
         Uri source = pendingSharedStickerUri;
         pendingSharedStickerUri = null;
         showTab(0, false);
-        pendingPhotoDate = date; pendingPhotoMeal = MealTime.currentMeal();
+        pendingPhotoDate = date; pendingPhotoMeal = MealTime.currentMeal(); pendingFoodAttachment = "";
         importSelectedMealMediaAsync(java.util.Collections.singletonList(source), false);
     }
 
@@ -1760,55 +1808,49 @@ public class MainActivity extends Activity {
 
 
     private void playPageFlipSound() {
-        if (!bookFlipSoundEnabled()) {
-            return;
-        }
-        long now = System.currentTimeMillis();
-        if (now - lastPageFlipSoundAt < 760) {
-            return;
-        }
+        if (!bookFlipSoundEnabled()) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (lastPageFlipSoundAt != 0 && now - lastPageFlipSoundAt < 760) return;
         lastPageFlipSoundAt = now;
-        try {
-            final MediaPlayer player = MediaPlayer.create(this, bookFlipSoundResId());
-            if (player == null) {
-                return;
-            }
-            final boolean[] released = new boolean[]{false};
-            player.setVolume(0.34f, 0.34f);
-            player.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
-                @Override
-                public void onCompletion(MediaPlayer mp) {
-                    if (!released[0]) {
-                        released[0] = true;
-                        try {
-                            mp.release();
-                        } catch (Exception ignored) {
-                        }
-                    }
+        releasePageFlipSound();
+        try (android.content.res.AssetFileDescriptor sound = getResources().openRawResourceFd(bookFlipSoundResId())) {
+            if (sound == null) return;
+            MediaPlayer player = new MediaPlayer();
+            pageFlipPlayer = player;
+            player.setDataSource(sound.getFileDescriptor(), sound.getStartOffset(), sound.getLength());
+            player.setVolume(.34f, .34f);
+            player.setOnErrorListener((failed, what, extra) -> {
+                if (pageFlipPlayer == failed) releasePageFlipSound();
+                return true;
+            });
+            player.setOnCompletionListener(completed -> {
+                if (pageFlipPlayer == completed) releasePageFlipSound();
+            });
+            player.setOnPreparedListener(ready -> {
+                if (pageFlipPlayer != ready) return;
+                if (rootStopped || !bookFlipSoundEnabled() || android.os.SystemClock.uptimeMillis() - now > 430) {
+                    releasePageFlipSound();
+                    return;
+                }
+                try {
+                    ready.start();
+                    root.postDelayed(() -> {
+                        if (pageFlipPlayer == ready) releasePageFlipSound();
+                    }, 430);
+                } catch (IllegalStateException unavailable) {
+                    releasePageFlipSound();
                 }
             });
-            player.start();
-            new Handler().postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    if (released[0]) {
-                        return;
-                    }
-                    released[0] = true;
-                    try {
-                        if (player.isPlaying()) {
-                            player.stop();
-                        }
-                    } catch (Exception ignored) {
-                    }
-                    try {
-                        player.release();
-                    } catch (Exception ignored) {
-                    }
-                }
-            }, 430);
-        } catch (Exception ignored) {
+            player.prepareAsync();
+        } catch (java.io.IOException | RuntimeException unavailable) {
+            releasePageFlipSound();
         }
+    }
+
+    private void releasePageFlipSound() {
+        MediaPlayer previous = pageFlipPlayer;
+        pageFlipPlayer = null;
+        if (previous != null) previous.release();
     }
 
     private void playMediaEditFeedback() {
@@ -1929,7 +1971,9 @@ public class MainActivity extends Activity {
         final View clicked=direction>0?navigationSource:null;
         final String sourceTag=clicked!=null&&clicked.getTag() instanceof String?(String)clicked.getTag():null;
         final NavigationTransitionHistory.Entry previousEntry=direction<0?navigationTransitions.get(fromSurface):null;
-        final boolean containerNavigation=UiTokens.SETTINGS_CONTAINER_MOTION_ENABLED&&progress==null&&!gentle
+        final boolean shelfFavorites = settings && favoriteRecordsFromBooks &&
+                ("footprints".equals(fromSurface) || "favorites".equals(fromSurface));
+        final boolean containerNavigation=!shelfFavorites&&UiTokens.SETTINGS_CONTAINER_MOTION_ENABLED&&progress==null&&!gentle
                 &&!inBookDetail&&!inPhotoViewer&&!(direction>0&&"favorites".equals(fromSurface))
                 &&(direction>0?sourceTag!=null:previousEntry!=null);
         final boolean rememberScroll=settings||containerNavigation&&!rootPagesVisible();
@@ -1958,7 +2002,10 @@ public class MainActivity extends Activity {
             String requestedKey=direction>0?fromSurface+"\n"+sourceTag:previousEntry.key();
             pageCrossfade.runContainer(commit,direction,clicked,requestedKey,()->acceptedEntry[0]);
         }else if(mealContainer)pageCrossfade.runMealContainer(commit,direction,source);
-        else if(settings)pageCrossfade.runSettings(commit,direction);else pageCrossfade.run(commit,direction,gentle,progress);
+        else if (shelfFavorites) {
+            pageCrossfade.runShelfFavorites(commit, direction);
+        } else if (settings) pageCrossfade.runSettings(commit, direction);
+        else pageCrossfade.run(commit, direction, gentle, progress);
     }
     private void softContentSwap(final Runnable renderAction) { smoothContentSwap(renderAction,1f); }
 
@@ -2193,9 +2240,12 @@ public class MainActivity extends Activity {
     }
     private void updateComposeBottomBar() {
         if(composeBottomBar==null)return;
-        composeBottomBar.update(effectiveNavTab(),todayDockAvailable(),accent,
-                UiTokens.card(nightDecoration()),UiTokens.ink(nightDecoration()),
-                UiTokens.secondary(nightDecoration()),nightDecoration());
+        updateComposeBottomBar(todayDockAvailable());
+    }
+    private void updateComposeBottomBar(boolean todayAvailable) {
+        boolean night=nightDecoration();
+        composeBottomBar.update(effectiveNavTab(),todayAvailable,UiTokens.bottomBarAccent(night,accent),
+                UiTokens.card(night),UiTokens.ink(night),UiTokens.secondary(night),night);
     }
     private void selectComposeTab(int tab) {
         if(inBookDetail)cancelNotebookShare();
@@ -2242,6 +2292,57 @@ public class MainActivity extends Activity {
         return Math.max(minimum, height - capsuleTop + dp(16));
     }
 
+    private void updateHomeWindowSpacing() {
+        if (root == null || root.getHeight() <= 0 || composeBottomBar == null) return;
+        WindowInsets insets = root.getRootWindowInsets();
+        int top = 0, bottom = 0;
+        if (insets != null && Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets system = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            top = system.top;
+            bottom = system.bottom;
+        } else if (insets != null) {
+            top = insets.getSystemWindowInsetTop();
+            bottom = insets.getSystemWindowInsetBottom();
+        }
+        int[] location = new int[2];
+        root.getLocationInWindow(location);
+        int statusOverlap = Math.max(0, top - location[1]);
+        int windowHeight = getWindow().getDecorView().getHeight();
+        if (windowHeight <= 0) return;
+        int navigationOverlap = Math.max(0, location[1] + root.getHeight() - (windowHeight - bottom));
+        FrameLayout.LayoutParams dock = (FrameLayout.LayoutParams) navHost.getLayoutParams();
+        int margin = Math.max(dp(root.getHeight() < dp(720) ? 10 : 18),
+                navigationOverlap + dp(4) - composeBottomBar.clearanceBelowBar());
+        boolean changed = statusOverlap != todayStatusInset || margin != dock.bottomMargin;
+        todayStatusInset = statusOverlap;
+        if (dock.bottomMargin != margin) {
+            dock.bottomMargin = margin;
+            navHost.setLayoutParams(dock);
+        }
+        if (changed && rootPager != null) rootPager.page(0).requestLayout();
+    }
+
+    private int todayBottomInset() {
+        if (composeBottomBar == null) return dp(photoFabBottomMargin() + 56 + HOME_PAPER_GAP_DP);
+        FrameLayout.LayoutParams dock = (FrameLayout.LayoutParams) navHost.getLayoutParams();
+        return dock.bottomMargin + composeBottomBar.contentInsetFromBottom() + dp(HOME_PAPER_GAP_DP);
+    }
+
+    private void chooseHomeGreeting() {
+        int index = TodayEmptyGreeting.nextIndex(prefs.getInt(TodayEmptyGreeting.PREFERENCE, -1));
+        homeGreeting = TodayEmptyGreeting.at(index);
+        prefs.edit().putInt(TodayEmptyGreeting.PREFERENCE, index).apply();
+    }
+
+    private void refreshHomeGreeting(View view) {
+        if (view instanceof TodayPaperView) {
+            ((TodayPaperView) view).setGreeting(homeGreeting);
+        } else if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) refreshHomeGreeting(group.getChildAt(i));
+        }
+    }
+
     private int photoFabBottomMargin() {
         if(composeBottomBar!=null)return 24;
         return spaceByLayout(110, 105, 100);
@@ -2286,23 +2387,28 @@ public class MainActivity extends Activity {
         page.setClipChildren(false);
         FrameLayout host = new FrameLayout(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                int bottom = composeBottomBar == null ? dp(photoFabBottomMargin() + 56 + 12)
-                        : composeBottomContentInset(page, MeasureSpec.getSize(heightSpec)) + dp(12);
-                page.setPadding(page.getPaddingLeft(), dp(UiTokens.HEADER_CORE + 12),
-                        page.getPaddingRight(), bottom);
+                page.setPadding(page.getPaddingLeft(), todayStatusInset + dp(8),
+                        page.getPaddingRight(), todayBottomInset());
                 super.onMeasure(widthSpec, heightSpec);
             }
         };
         host.setTag("main_peer_today");
-        page.setPadding(page.getPaddingLeft(), dp(UiTokens.HEADER_CORE + 12), page.getPaddingRight(), dp(photoFabBottomMargin() + 56 + 12));
         host.addView(page, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout header = row(Gravity.CENTER_VERTICAL);
+        header.setTag("today_header");
         TextView brand = label("一蔬一饭", 26, UiTokens.ink(nightDecoration()), true);
         brand.setContentDescription("一蔬一饭，点击打开美食栏"); brand.setTag("food_gallery_entry");
         brand.setOnClickListener(v -> withNavigationSource(v,()->openStickerGalleryPage()));
+        brand.setMinHeight(dp(48));
+        brand.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
-        installStickyHeader(host, page, header, false);
-        page.addView(createHomeCalendar(date));
+        markNavigationHeader(header);
+        resetSystemTypefaceRecursive(header);
+        page.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout.LayoutParams calendarParams = new LinearLayout.LayoutParams(-1, -2);
+        calendarParams.topMargin = dp(4);
+        page.addView(createHomeCalendar(date), calendarParams);
         TodayDayPager pager = new TodayDayPager(this, calendarFromKey(date),
                 day -> createTodayPaperViewport(dateKey(day)), new TodayDayPager.Listener() {
             public boolean canSwipe() { return editingMediaItems.isEmpty(); }
@@ -2318,15 +2424,26 @@ public class MainActivity extends Activity {
         pager.setPadding(page.getPaddingLeft(),0,page.getPaddingRight(),0);
         LinearLayout.LayoutParams pagerLp = new LinearLayout.LayoutParams(-1,0,1);
         pagerLp.leftMargin=-page.getPaddingLeft();pagerLp.rightMargin=-page.getPaddingRight();
-        pagerLp.topMargin=dp(28);page.addView(pager,pagerLp);
+        pagerLp.topMargin=dp(HOME_PAPER_GAP_DP);page.addView(pager,pagerLp);
         return host;
+    }
+
+    private String homeDateLabel(String date) {
+        return date.equals(dateKey(Calendar.getInstance())) ? "今天"
+                : new SimpleDateFormat("M月d日", Locale.CHINA).format(calendarFromKey(date).getTime());
     }
 
     private View createTodayPaperViewport(final String date) {
         ScrollView scroll = new ScrollView(this);
         disableForceDark(scroll);scroll.setNestedScrollingEnabled(false);
-        String today = dateKey(Calendar.getInstance());
         JSONObject day = days.optJSONObject(date);
+        boolean today = date.equals(dateKey(Calendar.getInstance()));
+        TodaySummaryPager summary = new TodaySummaryPager(this, homeDateLabel(date), today, nightDecoration(),
+                accent, accentSoft,
+                () -> { retainHomeFoodDate(date); foodUi().dayCalories(date); },
+                () -> { retainHomeFoodDate(date); foodUi().dayNutrients(date); },
+                () -> { retainHomeFoodDate(date); foodUi().thisWeek(); });
+        summary.update(day, profile.optInt("dailyCalorieGoal"));
         TodayPaperView paper = new TodayPaperView(this, nightDecoration(), day, new TodayPaperView.Listener() {
             public void onFood(String mealKey, JSONObject item) { retainHomeFoodDate(date);foodUi().details(date, mealKey, item); }
             public void onLegacy(String mealKey) {
@@ -2336,32 +2453,77 @@ public class MainActivity extends Activity {
                 else showMealRecordEditor(date, mealKey);
             }
             public View editableMedia(DayFoodEntries.Entry entry, View image) { return journalMedia(date, entry, image); }
+            public View editableMedia(DayFoodEntries.Entry entry, View image, TodayFoodDrag drag) {
+                return journalMedia(date,entry,image,null,entry.isFood()?drag:null);
+            }
             public View editableText(DayFoodEntries.Entry entry, View text) { return journalText(date,entry,text); }
+            public void placeFood(TodayPaperView owner,TodayFoodDrag.Drop drop,java.util.function.Consumer<JSONObject> saved) {
+                placeHomeFood(date, owner, drop, updated -> {
+                    if (updated != null) summary.update(updated, profile.optInt("dailyCalorieGoal"));
+                    saved.accept(updated);
+                });
+            }
+            public void foodPlacementSettled(TodayPaperView owner){finishHomeFoodPlacement(owner);}
+        }, profile.optBoolean(TodayPaperView.MULTIPLE_HOME_FOODS, false), homeGreeting);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setClipChildren(false);
+        page.addView(summary, new LinearLayout.LayoutParams(-1, -2));
+
+        FrameLayout foodPaper = paper.wrapInViewport(scroll, today ? "编辑今日记录" : "编辑当天记录",
+                () -> { retainHomeFoodDate(date); manageDayRecords(date); });
+        LinearLayout.LayoutParams foodParams = new LinearLayout.LayoutParams(-1, 0, 1);
+        foodParams.topMargin = dp(HOME_PAPER_GAP_DP);
+        page.addView(foodPaper, foodParams);
+        return page;
+    }
+
+    private void placeHomeFood(String date,TodayPaperView paper,TodayFoodDrag.Drop drop,java.util.function.Consumer<JSONObject> saved){
+        retainHomeFoodDate(date);
+        placingFood=paper;
+        foodPlacementDaysChanged=false;
+        mealTextWrites.execute(()->{
+            boolean stored=drop.merge?FoodPhotoTransactions.merge(this,date,drop.target,drop.source)
+                    :FoodPhotoTransactions.reorder(this,date,drop.source,drop.target,drop.after);
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                if(stored){
+                    days=readJson(DATA_KEY);
+                    diaryProjectionDirty=true;
+                }
+                if(placingFood!=paper||!paper.isAttachedToWindow()||rootStopped){
+                    if(stored)invalidateRootPages();
+                    saved.accept(null);
+                    return;
+                }
+                if(!stored){
+                    showGlassToast("这次拖动未保存，请重试",Toast.LENGTH_SHORT);
+                    saved.accept(null);
+                    return;
+                }
+                JSONObject day=days.optJSONObject(date);
+                foodPlacementDaysChanged=false;
+                // Update the active paper in place. Other retained tabs rebuild when selected.
+                rootPagesDirty=true;
+                saved.accept(day);
+            });
         });
-        LinearLayout summary = new LinearLayout(this); summary.setOrientation(LinearLayout.VERTICAL); summary.setTag("today_summary");
-        LinearLayout dateRow = row(Gravity.CENTER_VERTICAL);
-        LinearLayout pick = row(Gravity.CENTER_VERTICAL); pick.setTag("today_date_pick");
-        TextView dateLabel = label(date.equals(today) ? "今天" : new SimpleDateFormat("M月d日", Locale.CHINA).format(calendarFromKey(date).getTime()), 14, UiTokens.secondary(nightDecoration()), false);
-        pick.addView(dateLabel);
-        JournalActionIcon down = new JournalActionIcon(false); down.setTag("today_date_triangle"); down.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams downLp = new LinearLayout.LayoutParams(dp(14), dp(16)); downLp.leftMargin = dp(6); pick.addView(down, downLp);
-        pick.setMinimumHeight(dp(48)); pick.setContentDescription("展开首页日历选择日期"); pick.setOnClickListener(v -> {retainHomeFoodDate(date);expandHomeCalendar();});
-        dateRow.addView(pick, new LinearLayout.LayoutParams(0, -2, 1));
-        JournalActionIcon more = new JournalActionIcon(true); more.setTag("today_more"); more.setContentDescription("管理今日记录");
-        more.setOnClickListener(v -> {retainHomeFoodDate(date);manageDayRecords(date);});dateRow.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        // The visible last dot follows the ruling, while the full 48dp hit area stays inside the paper.
-        summary.addView(dateRow,new LinearLayout.LayoutParams(-1,-2));
-        int calories = FoodUi.displayCalories(day), target = profile.optInt("dailyCalorieGoal");
-        boolean hasEntries=!DayFoodEntries.collect(day).isEmpty();
-        boolean energyKnown=NutritionStore.totals(day).optInt("count")>0 || (day!=null && (day.optBoolean("manualCaloriesOverride") || day.optInt("calories")>0));
-        String calorieLabel=hasEntries&&!energyKnown?"—":Integer.toString(calories);
-        TextView energy = label(calorieLabel + (target > 0 ? " / " + target : "") + " kcal", 34, UiTokens.ink(nightDecoration()), false);
-        energy.setTag("today_energy");energy.setMinHeight(dp(48));energy.setPadding(0,0,0,dp(4));energy.setContentDescription((hasEntries&&!energyKnown?"营养数据尚未补充，不代表零摄入":"当日已记录热量 " + calories + " 千卡") + (target > 0 ? "，目标 " + target + " 千卡" : "，未设置个人目标"));
-        energy.setOnClickListener(v -> {retainHomeFoodDate(date);foodUi().dayNutrition(date);});summary.addView(energy);
-        LinearLayout.LayoutParams summaryLp=new LinearLayout.LayoutParams(-1,-2);
-        summaryLp.rightMargin=-dp(TodayPaperView.CONTENT_INSET+JournalActionIcon.TRAILING_INSET-TodayPaperView.RULE_INSET);
-        paper.addView(summary,0,summaryLp);
-        return paper.wrapInViewport(scroll);
+    }
+
+    private void finishHomeFoodPlacement(TodayPaperView paper){
+        if(placingFood!=null&&placingFood!=paper)return;
+        placingFood=null;
+        if(foodPlacementDaysChanged){
+            foodPlacementDaysChanged=false;
+            invalidateRootPages();
+        }
+        exitMediaEditMode(false);
+        View calendar=content==null?null:content.findViewWithTag("home_calendar");
+        if(calendar instanceof HomeCalendarView){
+            int goal=Math.max(0,profile.optInt("dailyCalorieGoal"));
+            updateDiaryProjection();
+            ((HomeCalendarView)calendar).setCalorieProgress(goal,goal>0?diaryProjection.calorieDays():new HashMap<>());
+        }
     }
 
     private HomeCalendarView createHomeCalendar(final String date) {
@@ -2403,37 +2565,44 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void expandHomeCalendar(){
-        View view=content==null?null:content.findViewWithTag("home_calendar");
-        if(view instanceof HomeCalendarView)((HomeCalendarView)view).setExpanded(true,true);
-        else{homeCalendarExpanded=true;showTab(0,false);}
-    }
-
-    /** Fixed-size glyphs stay compact regardless of handwriting font metrics. */
-    private class JournalActionIcon extends View {
-        static final int TRAILING_INSET=4;
-        private final boolean more; private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        JournalActionIcon(boolean more) { super(MainActivity.this); this.more = more; }
-        @Override protected void onDraw(Canvas canvas) {
-            paint.setColor(more ? UiTokens.ink(nightDecoration()) : UiTokens.secondary(nightDecoration()));
-            float cx = getWidth()/2f, cy = getHeight()/2f;
-            if (more) {
-                cx=getWidth()-dp(TRAILING_INSET)-dp(6)-dp(1.5f);
-                for (int i=-1;i<=1;i++) canvas.drawCircle(cx+i*dp(6),cy,dp(1.5f),paint);
-            }
-            else { Path path = new Path(); path.moveTo(cx-dp(3.5f),cy-dp(2));path.lineTo(cx+dp(3.5f),cy-dp(2));path.lineTo(cx,cy+dp(2.5f));path.close();canvas.drawPath(path,paint); }
-        }
-    }
-
     private void manageDayRecords(final String date) {
-        JSONObject day=days.optJSONObject(date);
-        final List<MealOption> meals=visibleMealsForDay(day==null?new JSONObject():day);
-        addMealIfMissing(meals,"snack");sortMeals(meals);
-        String[] entries=new String[meals.size()];
-        for(int i=0;i<meals.size();i++)entries[i]="编辑"+meals.get(i).title+"记录";
-        showChoiceDialog("管理今日记录",entries,-1,which->{
-            if(which>=0&&which<meals.size())showMealRecordEditor(date,meals.get(which).key);
-        });
+        AlertDialog dialog = new AlertDialog.Builder(this).create();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(24), dp(20), dp(24), dp(14));
+        box.setBackground(round(dialogSurfaceColor(), dp(26), surfaceStrokeColor(), nightDecoration() ? dp(1) : 0));
+        TextView title = label("当天记录", 22, UiTokens.ink(nightDecoration()), true);
+        title.setPadding(0, 0, 0, dp(10));
+        box.addView(title);
+
+        LinearLayout meals = row(Gravity.CENTER);
+        meals.setTag("day_meal_choices");
+        meals.setBaselineAligned(false);
+        for (String key : new String[]{"breakfast", "lunch", "dinner", "snack"}) {
+            TextView item = label(DayFoodEntries.prefix(key), 20, UiTokens.ink(nightDecoration()), false);
+            item.setGravity(Gravity.CENTER);
+            item.setMinHeight(dp(52));
+            item.setIncludeFontPadding(false);
+            item.setFocusable(true);
+            item.setContentDescription("编辑" + mealTitle(key) + "记录");
+            GradientDrawable circle = new GradientDrawable();
+            circle.setShape(GradientDrawable.OVAL);
+            circle.setColor(adjustAlpha(accentSoft, nightDecoration() ? 160 : 92));
+            circle.setStroke(dp(1), adjustAlpha(accent, nightDecoration() ? 124 : 100));
+            android.graphics.drawable.RippleDrawable ripple = new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(adjustAlpha(accent, 44)), circle, null);
+            ripple.setLayerSize(0, dp(46), dp(46));
+            ripple.setLayerGravity(0, Gravity.CENTER);
+            item.setBackground(ripple);
+            item.setOnClickListener(v -> {
+                if (!dialog.isShowing()) return;
+                dialog.dismiss();
+                showMealRecordEditor(date, key);
+            });
+            meals.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        box.addView(meals, new LinearLayout.LayoutParams(-1, -2));
+        showRoundedDialog(dialog, box);
     }
 
     private final class InlineMealDialog extends AlertDialog {
@@ -2569,7 +2738,7 @@ public class MainActivity extends Activity {
             if(!key.equals(entry.mealKey)||entry.fileName.isEmpty())continue;
             if(count%2==0){line=new LinearLayout(this);grid.addView(line,new LinearLayout.LayoutParams(-1,-2));}
             LinearLayout cell=new LinearLayout(this);cell.setOrientation(LinearLayout.VERTICAL);cell.setTag("meal_record_food");
-            View image=TodayPaperView.mediaPreview(this,entry.fileName,entry.fallbackFile,entry.sticker,nightDecoration(),NutritionStore.displayRotation(entry.item));
+            View image=TodayPaperView.mediaPreview(this,entry.fileName,entry.fallbackFile,entry.sticker,nightDecoration(),NutritionStore.displayRotation(FoodPhotos.cover(entry.item)));
             Runnable openFood=()->saver.saveThen(()->{dialog.closeSaved();if(entry.isFood())foodUi().details(date,key,entry.item);else showPhotoViewer(date,key,entry.fileName);});
             cell.addView(journalMedia(date,entry,image,openFood),new LinearLayout.LayoutParams(-1,dp(132)));
             TextView name=label(entry.title,14,UiTokens.ink(nightDecoration()),false);name.setTag("meal_record_name");name.setGravity(Gravity.CENTER);name.setPadding(0,dp(4),0,dp(12));cell.addView(name,new LinearLayout.LayoutParams(-1,-2));
@@ -4763,10 +4932,13 @@ public class MainActivity extends Activity {
             String source = entry.sourceFile.isEmpty() ? entry.fileName : entry.sourceFile;
             String array = NutritionStore.contains(meal == null ? null : meal.optJSONArray("stickers"), source) ? "stickers" : "photos";
             PhotoAction action = bindMediaControls(frame,entry.date,entry.mealKey,source,array,"贴纸",20,
-                    () -> showPhotoViewer(entry.date,entry.mealKey,source));
+                    () -> showPhotoViewer(entry.date,entry.mealKey,source,true,()->true,opened->{
+                        if(!opened&&!isFinishing()&&!isDestroyed())showGlassToast(FoodPhotoPreview.showBackground(profile)
+                                ?"图片暂时无法打开":"贴纸暂不可用，可开启显示背景查看原照片",Toast.LENGTH_SHORT);
+                    }));
             action.foodId = entry.foodId; action.mediaContent = image;
             installStandaloneMediaLongPress(frame);
-            frame.setContentDescription(entry.mealTitle + "，" + entry.dishName + "，点击查看原图，长按旋转或删除");
+            frame.setContentDescription(entry.mealTitle + "，" + entry.dishName + "，点击放大查看，长按旋转或删除");
             return frame;
         }
         if (entry.stackCount > 1 && entry.stackFiles != null && entry.stackFiles.size() > 1) {
@@ -4828,9 +5000,9 @@ public class MainActivity extends Activity {
             }
             StickerEntry entry=new StickerEntry(date,item.mealKey,item.mealTitle,file);
             entry.journalMedia=true;entry.sticker=sticker;entry.dishName=item.title;
-            entry.sourceFile=item.isFood()?item.item.optString("sourcePhoto"):file;
+            entry.sourceFile=item.isFood()?item.fallbackFile:file;
             entry.foodId=item.isFood()?item.item.optString("id"):"";
-            entry.displayRotation=NutritionStore.displayRotation(item.item);entries.add(entry);
+            entry.displayRotation=NutritionStore.displayRotation(FoodPhotos.cover(item.item));entries.add(entry);
         }
         return entries;
     }
@@ -4985,28 +5157,19 @@ public class MainActivity extends Activity {
         top.addView(title, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         top.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 1));
-        TextView favorites=label("收藏",15,accent,true);favorites.setTag("footprints_favorites");
-        favorites.setMinHeight(dp(48));favorites.setGravity(Gravity.CENTER);favorites.setPadding(dp(16),0,dp(12),0);
-        favorites.setContentDescription("查看收藏记录");attachPressAnimation(favorites);
-        favorites.setOnClickListener(v->withNavigationSource(v,()->openFavoriteRecordsPage(true)));
-        top.addView(favorites,new LinearLayout.LayoutParams(-2,dp(48)));
+        FavoriteStarView favorites = new FavoriteStarView(this, true);
+        favorites.setTag("footprints_favorites");
+        favorites.setContentDescription("查看收藏记录");
+        favorites.setFocusable(true);
+        attachPressAnimation(favorites);
+        favorites.setOnClickListener(v -> openFavoriteRecordsPage(true));
+        top.addView(favorites, new LinearLayout.LayoutParams(dp(48), dp(48)));
         installStickyHeader(host, scroll, page, top);
 
         TextView subtitle = label("每天都会变成一本小本子，打开就能看见那天的三餐足迹。", 13,
                 Color.rgb(116, 122, 130), false);
         subtitle.setPadding(0, dp(8), 0, dp(20));
         page.addView(subtitle);
-                TextView weekReport = label("这一周的味道  ↗", 14, UiTokens.ink(nightDecoration()), true);
-        weekReport.setTag("v2_week_report");
-        weekReport.setMinHeight(dp(56)); weekReport.setGravity(Gravity.CENTER_VERTICAL);
-        weekReport.setPadding(dp(20), dp(12), dp(20), dp(12));
-        weekReport.setBackground(round(accentSoft, dp(UiTokens.CARD_RADIUS), UiTokens.line(nightDecoration()), dp(1)));
-        weekReport.setOnClickListener(v -> foodUi().weekly(homeDate()));
-        LinearLayout.LayoutParams reportLp = new LinearLayout.LayoutParams(-1, -2);
-        reportLp.topMargin = dp(8); reportLp.bottomMargin = dp(UiTokens.SECTION_GAP);
-        page.addView(weekReport, reportLp);
-
-
         List<String> dates = recordedDates();
         if (dates.isEmpty()) {
             page.addView(emptyState("还没有吃饭记录本呢(●'◡'●)", "今天写一餐，第一个记录本就会出现。", ""));
@@ -5669,6 +5832,7 @@ public class MainActivity extends Activity {
 
     private void animateBookOpen(final String date, View source) {
         if (bookOpeningOverlay != null) bookOpeningOverlay.finish();
+        if (pageCrossfade != null && pageCrossfade.active()) pageCrossfade.clear();
         if(bookFlipAnimationEnabled())playPageFlipSound();
         final BookOpenView overlay = new BookOpenView(this, date);
         bookOpeningOverlay = overlay;
@@ -5921,7 +6085,7 @@ public class MainActivity extends Activity {
             calorie.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    foodUi().dayNutrition(date);
+                    foodUi().dayCalories(date);
                 }
             });
             notebook.addView(calorie);
@@ -6968,7 +7132,7 @@ public class MainActivity extends Activity {
                 openUpdateLogPage();
             }
         }));
-        page.addView(settingRow("GitHub", "查看项目源码与版本发布", "Git", logColor,
+        page.addView(settingRow("GitHub", "查看项目源码与版本发布", "@github", logColor,
                 v -> openUpdateUrl(PROJECT_GITHUB_URL)));
         page.addView(settingRow("联系作者", "反馈问题与建议", "@contact", contactColor, new View.OnClickListener() {
             @Override
@@ -7387,31 +7551,29 @@ public class MainActivity extends Activity {
     private void openFavoriteRecordsPage(){openFavoriteRecordsPage(false);}
 
     private void openFavoriteRecordsPage(boolean fromBooks) {
-        favoriteRecordsFromBooks=fromBooks;
-        smoothContentSwap(new Runnable() {
-            @Override
-            public void run() {
-                renderFavoriteRecordsPage();
-            }
-        }, 1f);
+        if (duplicateSettingsPush(inFavoriteRecordsPage)) return;
+        favoriteRecordsFromBooks = fromBooks;
+        runContentSwap(this::renderFavoriteRecordsPage, 1f, false, null, true);
     }
 
     private void closeFavoriteRecordsPage() {
-        smoothContentSwap(new Runnable() {
-            @Override
-            public void run() {
-                if(favoriteRecordsFromBooks){favoriteRecordsFromBooks=false;renderCurrent();}
-                else renderDataSecurityPage();
+        runContentSwap(() -> {
+            if (favoriteRecordsFromBooks) {
+                favoriteRecordsFromBooks = false;
+                renderCurrent();
+            } else {
+                renderDataSecurityPage();
             }
-        }, -1f);
+        }, -1f, false, null, true);
     }
 
-
-
-
-
     private void openInterfaceLayoutPage() {
+        openInterfaceLayoutPage(false);
+    }
+
+    private void openInterfaceLayoutPage(boolean fromPreferences) {
         if(duplicateSettingsPush(inInterfaceLayoutPage))return;
+        interfaceLayoutFromPreferences=fromPreferences;
         smoothSettingsSwap(new Runnable() {
             @Override
             public void run() {
@@ -7424,7 +7586,8 @@ public class MainActivity extends Activity {
         smoothSettingsSwap(new Runnable() {
             @Override
             public void run() {
-                renderNotebookSettingsPage();
+                if(interfaceLayoutFromPreferences)renderPreferencesPage();
+                else renderNotebookSettingsPage();
             }
         }, -1f);
     }
@@ -7483,7 +7646,7 @@ public class MainActivity extends Activity {
         page.addView(settingRow("三餐提醒",mealNotificationsEnabled()?"已开启 · "+mealNotificationTime("breakfastNotificationTime","08:00")+" / "+mealNotificationTime("lunchNotificationTime","12:00")+" / "+mealNotificationTime("dinnerNotificationTime","18:30"):"设置早餐、午餐和晚餐提醒", "@reminder",accent,v->openMealReminderSettingsPage()));
         section(page, "照片与文案");
 
-        page.addView(settingRow("照片查看", "原图背景 · " + photoBgTitle(), "@media", accent, new View.OnClickListener() {
+        page.addView(settingRow("照片查看", "显示背景"+(FoodPhotoPreview.showBackground(profile)?"开启":"关闭")+" · "+photoBgTitle(), "@media", accent, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openStickerSettingsPage();
@@ -7496,7 +7659,8 @@ public class MainActivity extends Activity {
             }
         }));
 
-        section(page, "记录本");
+        section(page, "界面");
+        page.addView(settingRow("界面布局", "今日首屏与书架", "@grid", accent, v -> openInterfaceLayoutPage(true)));
         page.addView(settingRow("记录本", "书架、封面、阅读与分享", "@page", accent, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -7549,18 +7713,14 @@ public class MainActivity extends Activity {
             }
         });
         top.addView(back, new LinearLayout.LayoutParams(dp(52), dp(52)));
-        TextView title = label("书架布局", 30, Color.rgb(28, 28, 30), true);
+        TextView title = label("界面布局", 30, Color.rgb(28, 28, 30), true);
         title.setPadding(dp(14), 0, 0, 0);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         installStickyHeader(scroll, page, top);
 
-        TextView hint = label("设置迹页记录本的排列、间距和日期显示。", 14,
-                nightDecoration() ? Color.rgb(150, 154, 162) : Color.rgb(124, 128, 136), false);
-        hint.setPadding(0, dp(12), 0, dp(12));
-        page.addView(hint);
-
-
-
+        section(page,"今日");
+        page.addView(settingsToggleRow("今日首屏显示多张",profile.optBoolean(TodayPaperView.MULTIPLE_HOME_FOODS),
+                () -> toggleTodayMultipleFoods()));
         section(page, "书架");
         page.addView(settingRow("排列方式", footprintLayoutTitle(), "@grid", accent, new View.OnClickListener() {
             @Override
@@ -7643,6 +7803,7 @@ public class MainActivity extends Activity {
             profile.put("decoration", "yellow");
             profile.put("startTab", 0);
             profile.put("photoBg", "black");
+            profile.remove(FoodPhotoPreview.SHOW_BACKGROUND);
 
             profile.put("hideSettings", false);
             profile.put("navHaptic", true);
@@ -7657,6 +7818,7 @@ public class MainActivity extends Activity {
             profile.put("footprintLayout", "expanded");
             profile.put("footprintColumns", 4);
             profile.put("footprintDateSections", false);
+            profile.remove(TodayPaperView.MULTIPLE_HOME_FOODS);
             profile.put("footprintShowCalories", false);
             profile.put("footprintShowSpending", false);
             profile.put("footprintGap", 10);
@@ -7788,14 +7950,31 @@ public class MainActivity extends Activity {
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         installStickyHeader(scroll, page, top);
 
-        TextView hint = label("设置打开原图时的背景。记录本小图边框在记录本中设置，食物贴纸轮廓在个性化中设置。", 14,
+        TextView hint = label("放大美食时可选择查看贴纸或原照片，图片周围的底色可单独设置。", 14,
                 nightDecoration() ? Color.rgb(150, 154, 162) : Color.rgb(124, 128, 136), false);
         hint.setPadding(0, dp(12), 0, dp(12));
         hint.setLineSpacing(dp(2), 1.05f);
         page.addView(hint);
 
         section(page, "图片");
-        page.addView(settingRow("原图背景", photoBgTitle(), "@image", accent, new View.OnClickListener() {
+        final android.widget.Switch backgroundSwitch=new android.widget.Switch(this);
+        backgroundSwitch.setTag("food_photo_background_switch");
+        backgroundSwitch.setShowText(false);
+        backgroundSwitch.setMinHeight(dp(48));
+        backgroundSwitch.setContentDescription("显示背景");
+        backgroundSwitch.setChecked(FoodPhotoPreview.showBackground(profile));
+        backgroundSwitch.setThumbTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},
+                new int[]{accent,UiTokens.secondary(nightDecoration())}));
+        LinearLayout backgroundRow=(LinearLayout)settingRow("显示背景","开启后查看原照片，关闭后只查看抠图贴纸", "@image",accent,
+                v->backgroundSwitch.setChecked(!backgroundSwitch.isChecked()));
+        backgroundRow.removeViewAt(backgroundRow.getChildCount()-1);
+        backgroundRow.addView(backgroundSwitch,new LinearLayout.LayoutParams(-2,dp(48)));
+        backgroundSwitch.setOnCheckedChangeListener((button,checked)->{
+            try{profile.put(FoodPhotoPreview.SHOW_BACKGROUND,checked);saveProfile();}
+            catch(JSONException ignored){}
+        });
+        page.addView(backgroundRow);
+        page.addView(settingRow("查看器底色", photoBgTitle(), "@image", accent, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 choosePhotoBackground();
@@ -8447,6 +8626,18 @@ public class MainActivity extends Activity {
         if (item == null) {
             return;
         }
+        if (FoodPhotoTransactions.ownsRecycle(item)) {
+            boolean restored = FoodPhotoTransactions.restore(this, index, item);
+            if (restored) {
+                days = readJson(DATA_KEY);
+                profile = readProfile();
+                diaryProjectionDirty = true;
+                invalidateRootPages();
+            }
+            showGlassToast(restored ? "已恢复" : "暂时无法恢复，请检查原图及对应食物记录", Toast.LENGTH_SHORT);
+            rerenderPreservingScroll(() -> renderRecycleBinPage());
+            return;
+        }
         String fileName = item.optString("file", "");
         File file = new File(getFilesDir(), fileName);
         if (!file.exists()) {
@@ -8544,10 +8735,20 @@ public class MainActivity extends Activity {
 
     private void restoreAllRecycleItems() {
         int count = recycleBinArray().length();
+        boolean allRestored = true;
         for (int i = count - 1; i >= 0; i--) {
             JSONObject item = recycleBinArray().optJSONObject(i);
             if (item == null) {
                 removeRecycleAt(i);
+                continue;
+            }
+            if (FoodPhotoTransactions.ownsRecycle(item)) {
+                if (FoodPhotoTransactions.restore(this, i, item)) {
+                    days = readJson(DATA_KEY);
+                    profile = readProfile();
+                    diaryProjectionDirty = true;
+                    invalidateRootPages();
+                } else allRestored = false;
                 continue;
             }
             String fileName = item.optString("file", "");
@@ -8574,7 +8775,7 @@ public class MainActivity extends Activity {
         }
         saveDays();
         saveProfile();
-        showGlassToast("已全部恢复", Toast.LENGTH_SHORT);
+        showGlassToast(allRestored ? "已全部恢复" : "暂时无法恢复的照片已保留在回收站", Toast.LENGTH_SHORT);
         rerenderPreservingScroll(new Runnable() {
             @Override
             public void run() {
@@ -8655,14 +8856,16 @@ public class MainActivity extends Activity {
     }
 
     private void deleteRecycleFile(JSONObject item) {
-        File file = new File(getFilesDir(), safeBackupFileName(item.optString("file", "")));
-        if (file.exists() && file.isFile()) {
-            file.delete();
-        }
-        JSONArray foods=item.optJSONArray("foodItems");
-        for(int i=0;foods!=null&&i<foods.length();i++){
-            JSONObject food=foods.optJSONObject(i);String name=food==null?"":safeBackupFileName(food.optString("cutoutFile"));
-            if(name.length()>0 && !referencedMediaFileNames(days).contains(name)) new File(getFilesDir(),name).delete();
+        synchronized(NutritionStore.LOCK) {
+            Set<String> deletable = FoodPhotoTransactions.recycleMedia(item);
+            deletable.removeAll(referencedMediaFileNames(readJson(DATA_KEY)));
+            deletable.removeAll(FoodDraftStore.mediaFiles(this));
+            JSONArray bin = recycleBinArray();
+            for (int i=0;i<bin.length();i++) {
+                JSONObject other=bin.optJSONObject(i);
+                if (other!=item) deletable.removeAll(FoodPhotoTransactions.recycleMedia(other));
+            }
+            for (String name : deletable) if (BackupArchive.safeName(name)) new File(getFilesDir(),name).delete();
         }
     }
 
@@ -10337,6 +10540,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean toggleTodayMultipleFoods() {
+        synchronized(NutritionStore.LOCK) {
+            JSONObject latest=NutritionStore.read(prefs,NutritionStore.PROFILE);
+            String key=TodayPaperView.MULTIPLE_HOME_FOODS;
+            try {
+                latest.put(key,!latest.optBoolean(key));
+                if(!prefs.edit().putString(NutritionStore.PROFILE,latest.toString()).commit())return false;
+                profile=readProfile();
+                invalidateRootPages();
+                return true;
+            } catch (JSONException invalid) { return false; }
+        }
+    }
+
     private boolean mealNotificationsEnabled() {
         return profile != null && profile.optBoolean("mealNotificationsEnabled", false);
     }
@@ -10972,6 +11189,7 @@ public class MainActivity extends Activity {
         final Uri outputUri = pendingMealCameraUri;
         final String targetDate = pendingPhotoDate;
         final String targetMeal = pendingPhotoMeal;
+        final String targetFood = pendingFoodAttachment;
         final List<String> savedSources = new ArrayList<String>();
         final List<Uri> candidateUris = new ArrayList<Uri>();
         if (outputUri != null) {
@@ -11030,9 +11248,10 @@ public class MainActivity extends Activity {
                         + (fullPhoto == null ? "null" : fullPhoto.getWidth() + "x" + fullPhoto.getHeight()));
                 final Bitmap photo = fullPhoto != null ? fullPhoto : fallbackPreview;
                 final boolean accepted = resultCode == RESULT_OK
-                        || (outputUri != null && photo != null);
+                        || (targetFood.isEmpty() && outputUri != null && photo != null);
                 final boolean saved = accepted && photo != null
-                        && saveMealBitmap(targetDate, targetMeal, photo, false, false, savedSources);
+                        && (decodedUri!=null&&saveMealSource(targetDate,targetMeal,targetFood,decodedUri,savedSources)
+                            ||saveMealBitmap(targetDate, targetMeal, photo, false, false, savedSources, targetFood));
                 recycleBitmapUnless(photo, null);
                 if (fallbackPreview != photo) {
                     recycleBitmapUnless(fallbackPreview, null);
@@ -11060,6 +11279,7 @@ public class MainActivity extends Activity {
     private void importSelectedMealMediaAsync(final List<Uri> uris, final boolean stickers) {
         final String targetDate = pendingPhotoDate;
         final String targetMeal = pendingPhotoMeal;
+        final String targetFood = pendingFoodAttachment;
         final List<String> savedSources = new ArrayList<String>();
         if (targetDate == null || targetMeal == null || uris == null || uris.isEmpty()) {
             showGlassToast(stickers ? "贴纸读取失败" : "图片读取失败", Toast.LENGTH_SHORT);
@@ -11073,6 +11293,11 @@ public class MainActivity extends Activity {
             public void run() {
                 int saved = 0;
                 for (Uri uri : uris) {
+                    if(!stickers&&saveMealSource(targetDate,targetMeal,targetFood,uri,savedSources)) {
+                        saved++;
+                        cleanupInternalCaptureUri(uri);
+                        continue;
+                    }
                     // Preserve at least the cutout engine's 1024px input where possible.
                     // The old 1440 limit halved a 1706px source before a second JPEG encode.
                     Bitmap bitmap = decodeBitmap(uri, stickers ? 1024 : 2048);
@@ -11084,7 +11309,7 @@ public class MainActivity extends Activity {
                     try {
                         boolean success = stickers
                                 ? saveImportedMealSticker(targetDate, targetMeal, bitmap, false)
-                                : saveMealBitmap(targetDate, targetMeal, bitmap, false, false, savedSources);
+                                : saveMealBitmap(targetDate, targetMeal, bitmap, false, false, savedSources, targetFood);
                         if (success) {
                             saved++;
                         }
@@ -11127,6 +11352,7 @@ public class MainActivity extends Activity {
         mealPhotoPickMode = false;
         pendingPhotoDate = null;
         pendingPhotoMeal = null;
+        pendingFoodAttachment = "";
         pendingMealCameraUri = null;
         clearPersistedPendingCameraState();
         updatePhotoFabState(false);
@@ -11959,32 +12185,7 @@ public class MainActivity extends Activity {
         if (frame != null) frame.onMediaReady(view);
     }
     private Bitmap decodeFileSampled(File file, int target) {
-        if (file == null || !file.isFile()) {
-            return null;
-        }
-        try {
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                return null;
-            }
-            int safeTarget = Math.max(128, target);
-            int sample = 1;
-            while (Math.max(bounds.outWidth,bounds.outHeight) / ((long)sample * 2) >= safeTarget) {
-                sample *= 2;
-            }
-            BitmapFactory.Options options = new BitmapFactory.Options();
-            options.inSampleSize = Math.max(1, sample);
-            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            return BitmapFactory.decodeFile(file.getAbsolutePath(), options);
-        } catch (OutOfMemoryError error) {
-            runOnUiThread(()->releaseThumbnailMemory());
-            Log.w(LOG_TAG, "Image decode exceeded memory budget");
-            return null;
-        } catch (RuntimeException malformed) {
-            return null;
-        }
+        return FoodImageIO.decode(file,target);
     }
 
     private boolean hasUncapturableSurface(View view){
@@ -13397,7 +13598,7 @@ public class MainActivity extends Activity {
         for(int i=0;recycle!=null&&i<recycle.length();i++){
             JSONObject item=recycle.optJSONObject(i);if(item==null)continue;
             String file=safeBackupFileName(item.optString("file"));if(!file.isEmpty()&&seen.add(file))result.add(file);
-            for(String name:NutritionStore.media(item))if(BackupArchive.safeName(name)&&seen.add(name))result.add(name);
+            for(String name:FoodPhotoTransactions.recycleMedia(item))if(BackupArchive.safeName(name)&&seen.add(name))result.add(name);
         }
         return result;
     }
@@ -13524,7 +13725,7 @@ public class MainActivity extends Activity {
                 seen.add(name);
                 result.add(name);
             }
-            for(String media : NutritionStore.media(item)) if(!seen.contains(media)){seen.add(media);result.add(media);}
+            for(String media : FoodPhotoTransactions.recycleMedia(item)) if(seen.add(media)) result.add(media);
         }
         return result;
     }
@@ -13649,109 +13850,48 @@ public class MainActivity extends Activity {
     }
 
     private void checkForUpdates() {
-        if (updateCheckRunning) {
-            showGlassToast("正在检测更新...", Toast.LENGTH_SHORT);
-            return;
-        }
-        final long generation = ++updateCheckGeneration;
-        updateCheckRunning = true;
         showGlassToast("正在检测更新...", Toast.LENGTH_SHORT);
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    final JSONObject update = fetchUpdateInfo();
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (!acceptUpdateCheck(generation)) return;
-                            showUpdateResult(update);
-                        }
-                    });
-                } catch (final Exception e) {
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (!acceptUpdateCheck(generation)) return;
-                            showUpdateFailed();
-                        }
-                    });
-                }
+        if (updateCheckWorker != null) return;
+        final long generation = ++updateCheckGeneration;
+        updateCheckWorker = new Thread(() -> {
+            try {
+                JSONObject update = fetchUpdateInfo();
+                runOnUiThread(() -> {
+                    if (acceptUpdateCheck(generation)) showUpdateResult(update);
+                });
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+            } catch (Exception unavailable) {
+                runOnUiThread(() -> {
+                    if (acceptUpdateCheck(generation)) showUpdateFailed();
+                });
             }
-        }).start();
+        }, "UpdateCheck");
+        updateCheckWorker.start();
     }
 
     private boolean acceptUpdateCheck(long generation) {
         if (generation != updateCheckGeneration) return false;
-        updateCheckRunning = false;
+        updateCheckWorker = null;
         return !isFinishing() && !isDestroyed() && inAboutSoftwarePage
                 && !inFontSourcesPage && !inUpdateLogPage;
     }
 
     private void cancelUpdateCheck() {
         updateCheckGeneration++;
-        updateCheckRunning = false;
+        if (updateCheckWorker != null) updateCheckWorker.interrupt();
+        updateCheckWorker = null;
     }
 
     private JSONObject fetchUpdateInfo() throws Exception {
-        return AppUpdateCheck.fetch(currentVersionCode(), this::fetchPrimaryUpdateInfo,
-                () -> fetchJsonFromUrl(appDownloads.rawUrl(GUEST_UPDATE_JSON_PATH)));
-    }
-
-    private JSONObject fetchPrimaryUpdateInfo() throws Exception {
-        try {
-            return AppUpdateCheck.validate(fetchOpenListUpdateJson());
-        } catch (Exception ignored) {
-            return fetchOpenListUpdateInfo();
-        }
+        return AppUpdateCheck.fetch(currentVersionCode(), currentVersionName(), this::fetchOpenListUpdateJson,
+                () -> AppUpdateFeed.openList(updateDownloads, AppDownloadClient.GUEST_ROOT));
     }
 
     private JSONObject fetchOpenListUpdateJson() throws Exception {
-        return fetchJsonFromUrl(appDownloads.rawUrl(OPENLIST_UPDATE_JSON_PATH));
-    }
-    private JSONObject fetchJsonFromUrl(String targetUrl) throws Exception {
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL(targetUrl);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(8000);
-            conn.setUseCaches(false);
-            conn.setInstanceFollowRedirects(true);
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                throw new Exception("bad status " + code);
-            }
-            InputStream in = conn.getInputStream();
-            try {
-                return new JSONObject(readAll(in));
-            } finally {
-                in.close();
-            }
-        } finally {
-            if (conn != null) {
-                conn.disconnect();
-            }
-        }
+        return AppUpdateFeed.openList(updateDownloads, AppDownloadClient.ROOT);
     }
 
-    private JSONObject fetchOpenListUpdateInfo() throws Exception {
-        JSONArray content=appDownloads.read("list",OPENLIST_APP_ROOT).optJSONArray("content");String latest="";
-        for(int i=0;content!=null&&i<content.length();i++){
-            JSONObject item=content.optJSONObject(i);if(item==null||!item.optBoolean("is_dir"))continue;
-            String name=item.optString("name").trim();if(!isVersionName(name))continue;
-            int compared=latest.isEmpty()?1:compareVersionNames(name,latest);
-            if(latest.isEmpty()||compared>0||(compared==0&&name.length()>latest.length()))latest=name;
-        }
-        if(latest.isEmpty())throw new Exception("下载目录中没有版本文件夹");
-        int comparison=compareVersionNames(latest,currentVersionName());boolean restart=comparison==0&&!latest.equals(currentVersionName());
-        String apkName="EatRecord-"+latest+"-debug.apk";
-        return new JSONObject().put("versionName",latest).put("versionCode",comparison>0||restart?currentVersionCode()+1:currentVersionCode())
-            .put("apkUrl",OPENLIST_APP_PAGE+"/"+Uri.encode(latest)+"/apk/"+Uri.encode(apkName))
-            .put("apkPath",OPENLIST_APP_ROOT+"/"+latest+"/apk/"+apkName)
-            .put("notes",new JSONArray().put("下载目录有可用版本 "+latest).put("点击后获取安装包下载链接"));
-    }
     private boolean isVersionName(String value) {
         String numeric = numericVersionName(value);
         if (numeric.length() == 0) {
@@ -14103,54 +14243,49 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22), dp(20), dp(22), dp(18));
         box.setBackground(round(dialogSurfaceColor(), dp(26), surfaceStrokeColor(), nightDecoration() ? dp(1) : 0));
-        box.addView(label("检测失败", 22, Color.rgb(28, 28, 30), true));
-        TextView message = label("暂时没有连上更新服务器，请检查网络，或确认服务器上的 update.json 可以访问。",
+        box.addView(label("暂时无法核实最新版本", 22, Color.rgb(28, 28, 30), true));
+        TextView message = label("请检查网络后重试，也可以前往 GitHub 查看正式发布。",
                 15, Color.rgb(96, 100, 108), false);
         message.setPadding(0, dp(10), 0, dp(14));
         box.addView(message);
         LinearLayout actions = row(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        TextView ok = dialogButton("知道了", accent, Color.WHITE);
-        ok.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dialog.dismiss();
-            }
+        TextView releases = dialogButton("查看发布页", Color.rgb(245, 246, 248), Color.rgb(90, 90, 90));
+        releases.setOnClickListener(v -> {
+            dialog.dismiss();
+            openUpdateUrl(PROJECT_GITHUB_URL + "/releases");
         });
-        actions.addView(ok, new LinearLayout.LayoutParams(dp(86), dp(42)));
+        TextView retry = dialogButton("重试", accent, Color.WHITE);
+        retry.setOnClickListener(v -> {
+            dialog.dismiss();
+            checkForUpdates();
+        });
+        LinearLayout.LayoutParams releaseLp = new LinearLayout.LayoutParams(dp(110), dp(42));
+        releaseLp.rightMargin = dp(10);
+        actions.addView(releases, releaseLp);
+        actions.addView(retry, new LinearLayout.LayoutParams(dp(78), dp(42)));
         box.addView(actions);
         showRoundedDialog(dialog, box);
     }
 
     private void openOpenListDownload(final String apkPath, final String fallbackUrl) {
         showGlassToast("正在准备下载链接...", Toast.LENGTH_SHORT);
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                String url = "";
-                try {
-                    String requested=apkPath;
-                    if(requested==null||requested.isEmpty())requested=fallbackUrl==null?"":Uri.parse(fallbackUrl).getPath();
-                    url = fetchOpenListRawUrl(requested);
-                } catch (Exception ignored) {
-                }
-                final String target = url.length() > 0 ? url : fallbackUrl;
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (target != null && target.length() > 0) {
-                            openUpdateUrl(target);
-                        } else {
-                            showGlassToast("下载链接暂时不可用", Toast.LENGTH_SHORT);
-                        }
-                    }
-                });
+        final long generation = ++updateCheckGeneration;
+        updateCheckWorker = new Thread(() -> {
+            String target = fallbackUrl;
+            try {
+                String url = updateDownloads.rawUrl(apkPath);
+                if ("https".equals(Uri.parse(url).getScheme())) target = url;
+            } catch (Exception unavailable) {
+                // The manifest's version-specific GitHub URL was already validated.
             }
-        }).start();
+            final String download = target;
+            runOnUiThread(() -> {
+                if (acceptUpdateCheck(generation)) openUpdateUrl(download);
+            });
+        }, "UpdateDownload");
+        updateCheckWorker.start();
     }
 
-    private String fetchOpenListRawUrl(String path) throws Exception {
-        return appDownloads.rawUrl(path);
-    }
     private void openUpdateUrl(String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
@@ -14701,6 +14836,7 @@ public class MainActivity extends Activity {
     private void chooseMealPhotoSource(final String date, final String mealKey) {
         pendingPhotoDate = date;
         pendingPhotoMeal = mealKey;
+        pendingFoodAttachment = "";
         launchMealCamera(date, mealKey);
     }
 
@@ -14748,6 +14884,7 @@ public class MainActivity extends Activity {
                         pendingMealCameraUri == null ? "" : pendingMealCameraUri.toString())
                 .putString(PENDING_CAMERA_DATE_KEY, pendingPhotoDate == null ? "" : pendingPhotoDate)
                 .putString(PENDING_CAMERA_MEAL_KEY, pendingPhotoMeal == null ? "" : pendingPhotoMeal)
+                .putString("pending_camera_food_attachment", pendingFoodAttachment)
                 .putLong(PENDING_CAMERA_TIME_KEY, System.currentTimeMillis())
                 .commit();
     }
@@ -14766,6 +14903,7 @@ public class MainActivity extends Activity {
         }
         pendingPhotoDate = date;
         pendingPhotoMeal = meal;
+        pendingFoodAttachment = prefs.getString("pending_camera_food_attachment", "");
         String uri = prefs.getString(PENDING_CAMERA_URI_KEY, "");
         pendingMealCameraUri = uri == null || uri.length() == 0 ? null : Uri.parse(uri);
         homeDateKey = date;
@@ -14779,6 +14917,7 @@ public class MainActivity extends Activity {
                 .remove(PENDING_CAMERA_URI_KEY)
                 .remove(PENDING_CAMERA_DATE_KEY)
                 .remove(PENDING_CAMERA_MEAL_KEY)
+                .remove("pending_camera_food_attachment")
                 .remove(PENDING_CAMERA_TIME_KEY)
                 .apply();
     }
@@ -14799,22 +14938,59 @@ public class MainActivity extends Activity {
 
     private boolean saveMealBitmap(String date, String mealKey, Bitmap bitmap,
                                    boolean renderAfter, boolean showToast) {
-        return saveMealBitmap(date, mealKey, bitmap, renderAfter, showToast, null);
+        return saveMealBitmap(date, mealKey, bitmap, renderAfter, showToast, null, "");
+    }
+
+    private boolean saveMealSource(String date,String mealKey,String foodId,Uri uri,List<String> savedSources) {
+        if(!FoodDraftStore.validTarget(date,mealKey)||uri==null)return false;
+        File destination=null;
+        try {
+            BitmapFactory.Options bounds=new BitmapFactory.Options();
+            bounds.inJustDecodeBounds=true;
+            try(InputStream input=getContentResolver().openInputStream(uri)) {
+                if(input==null)return false;
+                BitmapFactory.decodeStream(input,null,bounds);
+            }
+            if(bounds.outWidth<=0||bounds.outHeight<=0||bounds.outMimeType==null)return false;
+            String extension;
+            if("image/jpeg".equals(bounds.outMimeType))extension=".jpg";
+            else if("image/png".equals(bounds.outMimeType))extension=".png";
+            else if("image/webp".equals(bounds.outMimeType))extension=".webp";
+            else if("image/heic".equals(bounds.outMimeType)||"image/heif".equals(bounds.outMimeType))extension=".heic";
+            else return false;
+            String name="draft_"+date.replace("-","")+"_"+mealKey+"_"+UUID.randomUUID()+extension;
+            destination=new File(getFilesDir(),name);
+            try(InputStream input=getContentResolver().openInputStream(uri)) {
+                FoodSourceCopy.copy(input,destination,FoodSourceCopy.MAX_ORIGINAL_BYTES);
+            }
+            Bitmap check=FoodImageIO.decode(destination,128);
+            if(check==null) { destination.delete(); return false; }
+            check.recycle();
+            if(!FoodAnalysisJobService.enqueueDraft(this,date,mealKey,name,false,foodId,"")) {
+                if(FoodDraftStore.read(prefs).optJSONObject(name)==null)destination.delete();
+                return false;
+            }
+            savedSources.add(name);
+            return true;
+        } catch(Exception failure) {
+            if(destination!=null&&FoodDraftStore.read(prefs).optJSONObject(destination.getName())==null)destination.delete();
+            return false;
+        }
     }
 
     private boolean saveMealBitmap(String date, String mealKey, Bitmap bitmap,
-                                   boolean renderAfter, boolean showToast, List<String> savedSources) {
+                                   boolean renderAfter, boolean showToast, List<String> savedSources, String foodId) {
         if (date == null || mealKey == null || bitmap == null || bitmap.isRecycled()) {
             return false;
         }
         Bitmap scaled = null;
         try {
-            scaled = scaleInside(bitmap, 1600);
+            scaled = scaleInside(bitmap, FoodImageIO.CUTOUT_EDGE);
             String fileName = "draft_" + date.replace("-", "") + "_" + mealKey
                     + "_" + UUID.randomUUID().toString() + ".jpg";
-            saveBitmap(scaled, new File(getFilesDir(), fileName), 92);
-            if (!FoodAnalysisJobService.enqueueDraft(this, date, mealKey, fileName, false)) {
-                new File(getFilesDir(), fileName).delete();
+            saveBitmap(scaled, new File(getFilesDir(), fileName), 100);
+            if (!FoodAnalysisJobService.enqueueDraft(this, date, mealKey, fileName, false, foodId, "")) {
+                if(FoodDraftStore.read(prefs).optJSONObject(fileName)==null)new File(getFilesDir(), fileName).delete();
                 return false;
             }
             if (savedSources != null) savedSources.add(fileName);
@@ -14842,6 +15018,28 @@ public class MainActivity extends Activity {
         } finally {
             recycleBitmapUnless(scaled, bitmap);
         }
+    }
+
+    private void stageFoodEstimateReview(String date, String meal, String id, String source) {
+        if (!NutritionStore.safeName(source)) return;
+        new Thread(() -> {
+            File original = new File(getFilesDir(), source);
+            File draft = new File(getFilesDir(), "draft_estimate_" + UUID.randomUUID() + ".img");
+            boolean staged = false;
+            try (InputStream in = new FileInputStream(original)) {
+                FoodSourceCopy.copy(in, draft, FoodSourceCopy.MAX_ORIGINAL_BYTES);
+                staged = FoodAnalysisJobService.enqueueDraft(this, date, meal, draft.getName(), false, id, source);
+            } catch (java.io.IOException unavailable) {
+                // The selected original may no longer be present.
+            }
+            if (!staged && FoodDraftStore.read(prefs).optJSONObject(draft.getName()) == null) draft.delete();
+            final boolean ready = staged;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (ready) showFoodProcessing(date, meal, java.util.Collections.singletonList(draft.getName()));
+                else showGlassToast("参考照片无法打开，请重新选择", Toast.LENGTH_SHORT);
+            });
+        }, "food-estimate-review").start();
     }
 
 
@@ -15251,7 +15449,24 @@ public class MainActivity extends Activity {
     }
 
     private View journalMedia(final String date, final DayFoodEntries.Entry entry, View image, Runnable tap) {
+        return journalMedia(date,entry,image,tap,null);
+    }
+
+    private View journalMedia(final String date,final DayFoodEntries.Entry entry,View image,Runnable tap,TodayFoodDrag drag) {
+        FoodPhotoDeck deck=image instanceof FoodPhotoDeck?(FoodPhotoDeck)image:null;
+        String foodId=entry.isFood()?entry.item.optString("id"):"";
         FrameLayout frame = new FrameLayout(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                if (drag != null && MeasureSpec.getMode(heightSpec) == MeasureSpec.EXACTLY) {
+                    // Leave room for the subject when a compact cell has a short photo slot.
+                    int inset = Math.min(dp(12), Math.max(dp(3), MeasureSpec.getSize(heightSpec) / 10));
+                    FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) image.getLayoutParams();
+                    params.topMargin = inset;
+                    params.bottomMargin = inset;
+                }
+                super.onMeasure(widthSpec, heightSpec);
+            }
+
             private boolean foodHit(MotionEvent event) {
                 return !(image instanceof TodayPaperView.HitTestMedia)
                         || ((TodayPaperView.HitTestMedia)image).containsMediaPoint(
@@ -15260,14 +15475,24 @@ public class MainActivity extends Activity {
             }
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
                 boolean editing=getTag() instanceof PhotoAction&&((PhotoAction)getTag()).editing;
+                if(drag!=null){
+                    if(event.getActionMasked()==MotionEvent.ACTION_DOWN&&foodHit(event))drag.down(this,foodId,event);
+                    if(drag.dispatch(this,event,()->cancelTap(event)))return true;
+                }
                 if(entry.isFood()&&!editing){
                     if(event.getActionMasked()==MotionEvent.ACTION_DOWN&&!foodHit(event))return false;
+                    if(deck!=null&&deck.dispatchSwipe(event,()->cancelTap(event)))return true;
                     if(event.getActionMasked()==MotionEvent.ACTION_UP&&!foodHit(event)){
-                        MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);
-                        boolean handled=super.dispatchTouchEvent(cancel);cancel.recycle();return handled;
+                        cancelTap(event);return true;
                     }
                 }
                 return super.dispatchTouchEvent(event);
+            }
+            private void cancelTap(MotionEvent event) {
+                MotionEvent cancel=MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
             }
         };
         frame.setClipChildren(false); frame.setClipToPadding(false);
@@ -15275,18 +15500,30 @@ public class MainActivity extends Activity {
         imageLp.setMargins(dp(12), dp(12), dp(12), dp(12));
         frame.addView(image, imageLp);
         String arrayKey = entry.isFood() ? "photos" : entry.sticker ? "stickers" : "photos";
-        String file = entry.isFood() ? entry.item.optString("sourcePhoto") : entry.fileName;
+        String file = entry.isFood() ? FoodPhotos.address(entry.item) : entry.fileName;
         PhotoAction action = bindMediaControls(frame, date, entry.mealKey, file, arrayKey,
                 entry.sticker || entry.isFood() ? "贴纸" : "图片", 48, tap!=null?tap:() -> {
                     retainHomeFoodDate(date);
-                    if (entry.isFood()) foodUi().details(date, entry.mealKey, entry.item);
+                    if (entry.isFood()) foodUi().details(date, entry.mealKey, entry.item, deck==null?"":deck.selectedFile());
                     else showPhotoViewer(date, entry.mealKey, entry.fileName);
                 });
-        action.foodId = entry.isFood() ? entry.item.optString("id") : "";
+        action.foodId = foodId;
         action.mediaContent = image;
+        action.homeDrag = drag;
+        if(entry.isFood()){
+            action.closeButton.setContentDescription(FoodArrangement.merged(entry.item)?"解除合并":"删除这份食物");
+            action.closeButton.setOnLongClickListener(v->v.performClick());
+        }
         installStandaloneMediaLongPress(frame);
         frame.setFocusable(true);frame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        frame.setContentDescription(entry.mealTitle + "，" + entry.title + (entry.isFood()?"，点按图片查看营养详情":"") + "，长按显示旋转和删除");
+        String description=entry.mealTitle+"，"+entry.title+(entry.isFood()?"，点按图片查看营养详情":"")
+                +(drag!=null?"，长按可拖动":"，长按显示旋转和删除");
+        frame.setContentDescription(description);
+        if(deck!=null) {
+            Runnable update=()->frame.setContentDescription(description+"，"+deck.photoDescription());
+            deck.onPhotoChanged(update);update.run();
+            setPhotoAccessibility(frame,deck::canStep,deck::step);
+        }
         return frame;
     }
 
@@ -15304,6 +15541,7 @@ public class MainActivity extends Activity {
                 exitMediaEditMode(false);
                 editingMediaItems.clear();
                 PhotoAction action = (PhotoAction) v.getTag();
+                if(action.mediaContent instanceof FoodPhotoDeck)((FoodPhotoDeck)action.mediaContent).cancelSwipe();
                 if (action.usesExpandedChildren()) {
                     playMediaEditFeedback();
                     for (View child : action.stackChildViews) {
@@ -15315,6 +15553,7 @@ public class MainActivity extends Activity {
                 } else {
                     editingMediaItems.add(v);
                     action.enterEdit(v);
+                    if(action.homeDrag!=null)action.homeDrag.arm(v);
                 }
                 return true;
             }
@@ -15699,13 +15938,16 @@ public class MainActivity extends Activity {
             if (linked != null) action.foodId = linked.optString("id");
         }
         if (action.foodId != null && !action.foodId.isEmpty()) {
-            if (NutritionStore.rotateDisplayLeft(this, action.date, action.mealKey, action.foodId)) {
+            String selected=action.mediaContent instanceof FoodPhotoDeck
+                    ?((FoodPhotoDeck)action.mediaContent).selectedFile():action.fileName;
+            if (NutritionStore.rotateDisplayLeft(this, action.date, action.mealKey, action.foodId, selected)) {
                 days = readJson(DATA_KEY);
                 JSONObject item = NutritionStore.find(NutritionStore.meal(days, action.date, action.mealKey), action.foodId);
+                int rotation=NutritionStore.displayRotation(FoodPhotos.angle(item,selected));
                 if (action.mediaContent instanceof TodayPaperView.RotatableMedia)
-                    ((TodayPaperView.RotatableMedia) action.mediaContent).setMediaRotation(NutritionStore.displayRotation(item));
+                    ((TodayPaperView.RotatableMedia) action.mediaContent).setMediaRotation(rotation);
                 else if (action.mediaContent instanceof ImageView)
-                    action.mediaContent.setRotation(NutritionStore.displayRotation(item));
+                    action.mediaContent.setRotation(rotation);
                 else renderCurrent();
             } else showGlassToast("这张贴纸已移除，请刷新后重试", Toast.LENGTH_SHORT);
             return;
@@ -15820,13 +16062,19 @@ public class MainActivity extends Activity {
 
 
     private void confirmDeleteMedia(final PhotoAction action) {
+        if(action.foodId!=null&&!action.foodId.isEmpty()){
+            JSONObject food=FoodArrangement.find(readJson(DATA_KEY).optJSONObject(action.date),action.foodId);
+            if(food==null)return;
+            if(FoodArrangement.merged(food)){foodUi().confirmSplit(action.date,food);return;}
+        }
         final AlertDialog dialog = new AlertDialog.Builder(this).create();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22), dp(20), dp(22), dp(18));
         box.setBackground(round(dialogSurfaceColor(), dp(26), surfaceStrokeColor(), nightDecoration() ? dp(1) : 0));
-        box.addView(label("删除这张" + action.title + "吗", 22, Color.rgb(28, 28, 30), true));
-        TextView tip = label("删除后这条记录里的" + action.title + "会被移除。", 14, Color.rgb(108, 112, 120), false);
+        boolean food=action.foodId!=null&&!action.foodId.isEmpty();
+        box.addView(label(food?"删除这份食物？":"删除这张"+action.title+"吗",22,Color.rgb(28,28,30),true));
+        TextView tip = label(food?"食物记录和照片会移入回收站。":"删除后这条记录里的"+action.title+"会被移除。",14,Color.rgb(108,112,120),false);
         tip.setPadding(0, dp(10), 0, dp(4));
         box.addView(tip);
         LinearLayout actions = row(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
@@ -15837,7 +16085,9 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 dialog.dismiss();
-                if ("photos".equals(action.arrayKey)) {
+                if(food){
+                    recycleFood(action.date,action.foodId);
+                }else if ("photos".equals(action.arrayKey)) {
                     deleteMealPhoto(action.date, action.mealKey, action.fileName);
                 } else {
                     deleteMealSticker(action.date, action.mealKey, action.fileName);
@@ -15863,7 +16113,10 @@ public class MainActivity extends Activity {
         days = readJson(DATA_KEY);
         JSONObject meal = optObj(ensureDay(date), mealKey);
         JSONObject linked = NutritionStore.findByMedia(meal, fileName);
-        if (linked != null) fileName = linked.optString("sourcePhoto", fileName);
+        if (linked != null) {
+            recycleFood(date,linked.optString("id"));
+            return;
+        }
         JSONArray removedFood = NutritionStore.forSource(meal, fileName);
         JSONArray oldPhotos = meal.optJSONArray("photos");
         String recycleKey = !NutritionStore.contains(oldPhotos, fileName)
@@ -15916,6 +16169,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void recycleFood(String date,String id){
+        boolean removed=FoodPhotoTransactions.recycle(this,date,id,"");
+        if(removed){
+            days=readJson(DATA_KEY);profile=readProfile();diaryProjectionDirty=true;invalidateRootPages();
+            if(inBookDetail)renderBookDetail(date);else renderCurrent();
+        }
+        showGlassToast(removed?"已移入回收站":"删除未完成，请重试",Toast.LENGTH_SHORT);
+    }
+
     private void deleteMealSticker(String date, String mealKey, String fileName) {
         JSONObject linked = NutritionStore.findByMedia(NutritionStore.meal(readJson(DATA_KEY), date, mealKey), fileName);
         if (linked != null) { deleteMealPhoto(date, mealKey, linked.optString("sourcePhoto")); return; }
@@ -15966,26 +16228,64 @@ public class MainActivity extends Activity {
 
     private void showPhotoViewer(final String date,final String mealKey,final String fileName,
             final java.util.function.BooleanSupplier current,final java.util.function.Consumer<Boolean> ready){
+        showPhotoViewer(date,mealKey,fileName,false,current,ready);
+    }
+
+    private void showPhotoViewer(String date,String mealKey,String fileName,boolean gallery,
+            java.util.function.BooleanSupplier current,java.util.function.Consumer<Boolean> ready){
         days=readJson(DATA_KEY);
-        final List<String> photos = mealPhotoNames(date, mealKey);
-        final int startIndex=photos.indexOf(fileName);
+        JSONObject meal=NutritionStore.meal(days,date,mealKey);
+        boolean background=FoodPhotoPreview.showBackground(profile);
+        JSONObject item=NutritionStore.findByMedia(meal,fileName);
+        boolean food=item!=null;
+        final boolean grouped=FoodPhotos.all(item).size()>1;
+        boolean includePlainPhotos=background||!gallery&&!food;
+        final List<String> photos=grouped ? FoodPhotoPreview.groupFiles(getFilesDir(),item,background)
+                : FoodPhotoPreview.files(getFilesDir(),meal,background,includePlainPhotos);
+        final String previewName=FoodPhotoPreview.resolve(getFilesDir(),meal,fileName,food?background:includePlainPhotos);
+        final int startIndex=photos.indexOf(previewName);
         if(startIndex<0){ready.accept(false);return;}
+        final int[] rotations=new int[photos.size()];
+        for(int index=0;index<photos.size();index++) {
+            String file=photos.get(index);
+            rotations[index]=NutritionStore.displayRotation(FoodPhotos.angle(NutritionStore.findByMedia(meal,file),file));
+        }
         final long generation=++photoViewerGeneration;
         final View owner=content.getChildCount()==0?null:content.getChildAt(0);
         try{photoViewerExecutor.execute(()->{
             Bitmap bitmap=null;
-            if(generation==photoViewerGeneration)bitmap=decodeFileSampled(new File(getFilesDir(),fileName),1920);
+            if(generation==photoViewerGeneration)bitmap=decodeViewerPhoto(previewName,rotations[startIndex]);
             final Bitmap decoded=bitmap;
             runOnUiThread(()->{
                 boolean valid=generation==photoViewerGeneration&&!rootStopped&&!isFinishing()&&!isDestroyed()
                         &&current.getAsBoolean()&&content.getChildCount()>0&&content.getChildAt(0)==owner;
                 if(!valid||decoded==null){if(decoded!=null&&!decoded.isRecycled())decoded.recycle();ready.accept(false);return;}
-                installPhotoViewer(photos,startIndex,decoded);ready.accept(true);
+                installPhotoViewer(photos,rotations,startIndex,decoded,grouped);ready.accept(true);
             });
         });}catch(java.util.concurrent.RejectedExecutionException unavailable){ready.accept(false);}
     }
 
-    private void installPhotoViewer(final List<String> photos,final int startIndex,final Bitmap firstImage){
+    private void setPhotoAccessibility(View host, java.util.function.IntPredicate canStep,
+                                       java.util.function.IntPredicate step) {
+        host.setAccessibilityDelegate(new View.AccessibilityDelegate(){
+            @Override public void onInitializeAccessibilityNodeInfo(View view,android.view.accessibility.AccessibilityNodeInfo info){
+                super.onInitializeAccessibilityNodeInfo(view,info);
+                if(canStep.test(1))info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                        android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,"下一张照片"));
+                if(canStep.test(-1))info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                        android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,"上一张照片"));
+                info.setScrollable(canStep.test(1)||canStep.test(-1));
+            }
+            @Override public boolean performAccessibilityAction(View view,int action,Bundle payload){
+                if(action==android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)return step.test(1);
+                if(action==android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)return step.test(-1);
+                return super.performAccessibilityAction(view,action,payload);
+            }
+        });
+    }
+
+    private void installPhotoViewer(final List<String> photos,final int[] rotations,final int startIndex,final Bitmap firstImage,
+                                    boolean grouped){
         inPhotoViewer = true;
         root.removeCallbacks(refreshRootPages);homeFoodRefreshHandler.removeCallbacks(homeFoodRefresh);
         if (photoOverlay != null) {
@@ -16000,12 +16300,13 @@ public class MainActivity extends Activity {
         viewer.setBackgroundColor(photoViewerBackgroundColor());
         viewer.setClickable(true);
 
-        final ZoomImageView image = new ZoomImageView(this);image.setTag("photo_viewer_image");image.setContentDescription("原图预览");
+        final ZoomImageView image = new ZoomImageView(this);image.setTag("photo_viewer_image");image.setContentDescription("照片预览");
         viewer.addView(image, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         final TextView counter = pill((startIndex + 1) + "/" + photos.size(),
                 photoViewerPillColor(), photoViewerTextColor(), 13);
         counter.setTag("photo_viewer_counter");counter.setContentDescription("第"+(startIndex+1)+"张，共"+photos.size()+"张");
+        counter.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         counter.setGravity(Gravity.CENTER);
         counter.setVisibility(photos.size() > 1 ? View.VISIBLE : View.GONE);
         FrameLayout.LayoutParams counterLp = new FrameLayout.LayoutParams(dp(74), dp(34));
@@ -16015,18 +16316,20 @@ public class MainActivity extends Activity {
 
         final int[] index = new int[]{startIndex},desired=new int[]{startIndex};
         resetPhotoViewerTarget=()->{if(photoOverlay==viewer)desired[0]=index[0];};
-        image.setSwipeHandler(new PhotoSwipeHandler() {
-            @Override
-            public void onSwipe(int direction) {
-                if (photos.size() > 1) {
-                    desired[0]=(desired[0]+direction+photos.size())%photos.size();
-                    switchViewerPhoto(viewer,image,photos,counter,index,desired,desired[0],direction);
-                }
-            }
-        });
+        java.util.function.IntPredicate next=direction->{
+            if(photos.size()<2)return false;
+            int target=desired[0]+direction;
+            if(grouped&&(target<0||target>=photos.size()))return false;
+            desired[0]=(target+photos.size())%photos.size();
+            switchViewerPhoto(viewer,image,photos,rotations,counter,index,desired,desired[0],direction);
+            return true;
+        };
+        image.setSwipeHandler(direction->next.test(direction));
+        setPhotoAccessibility(image,direction->photos.size()>1&&(!grouped
+                ||desired[0]+direction>=0&&desired[0]+direction<photos.size()),next);
         image.setLongPressHandler(null);
         TextView close = label("×", 34, Color.WHITE, false);
-        close.setContentDescription("关闭原图预览");
+        close.setContentDescription("关闭照片预览");
         close.setGravity(Gravity.CENTER);
         close.setBackground(round(Color.argb(118, 0, 0, 0), dp(24), 0, 0));
         attachPressAnimation(close);
@@ -16042,50 +16345,57 @@ public class MainActivity extends Activity {
         closeLp.rightMargin = dp(18);
         viewer.addView(close, closeLp);
 
+        viewer.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+            @Override public void onViewAttachedToWindow(View view){updateViewerColorMode(view,image.currentBitmap());}
+            @Override public void onViewDetachedFromWindow(View view){
+                view.removeOnAttachStateChangeListener(this);
+                restoreViewerColorMode(view);
+                image.setSwipeHandler(null);
+                image.setZoomBitmap(null);
+            }
+        });
         image.setZoomBitmap(firstImage);image.setAlpha(1f);image.setTranslationX(0f);
         content.addView(viewer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         viewer.animate().alpha(1f).setDuration(170).start();
     }
 
-    private List<String> mealPhotoNames(String date, String mealKey) {
-        List<String> result = new ArrayList<String>();
-        JSONObject meal = NutritionStore.meal(days, date, mealKey);
-        if (meal == null) return result;
-        JSONArray photos = meal.optJSONArray("photos");
-        if (photos != null) {
-            for (int i = 0; i < photos.length(); i++) {
-                String name = photos.optString(i);
-                if (NutritionStore.safeName(name) && new File(getFilesDir(), name).isFile() && !result.contains(name)) {
-                    result.add(name);
-                }
-            }
+    private View viewerColorOwner;
+    private int viewerPreviousColorMode;
+
+    private void updateViewerColorMode(View owner,Bitmap bitmap) {
+        if(bitmap==null||!getResources().getConfiguration().isScreenWideColorGamut()) { restoreViewerColorMode(owner);return; }
+        android.graphics.ColorSpace color=bitmap.getColorSpace();
+        if(color==null||!color.isWideGamut()) { restoreViewerColorMode(owner); return; }
+        if(viewerColorOwner!=owner) {
+            viewerPreviousColorMode=getWindow().getColorMode();
+            viewerColorOwner=owner;
         }
-        JSONArray stickers = meal.optJSONArray("stickers");
-        if (stickers != null) {
-            for (int i = 0; i < stickers.length(); i++) {
-                String name = stickers.optString(i);
-                if (NutritionStore.safeName(name) && new File(getFilesDir(), name).isFile() && !result.contains(name)) {
-                    result.add(name);
-                }
-            }
-        }
-        JSONArray foods = meal.optJSONArray("foodItems");
-        for (int i=0;foods!=null&&i<foods.length();i++) {
-            JSONObject food = foods.optJSONObject(i); if(food==null)continue;
-            String source = food.optString("sourcePhoto"), cutout = food.optString("cutoutFile");
-            String file = NutritionStore.safeName(source) && new File(getFilesDir(),source).isFile() ? source : cutout;
-            if (NutritionStore.safeName(file) && new File(getFilesDir(),file).isFile() && !result.contains(file)) result.add(file);
-        }
-        return result;
+        getWindow().setColorMode(android.content.pm.ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT);
     }
 
-    private void switchViewerPhoto(final View viewer,final ZoomImageView image,final List<String> photos,
+    private void restoreViewerColorMode(View owner) {
+        if(viewerColorOwner!=owner)return;
+        viewerColorOwner=null;
+        getWindow().setColorMode(viewerPreviousColorMode);
+    }
+
+    private Bitmap decodeViewerPhoto(String name,int rotation) {
+        Bitmap initial=FoodImageIO.decode(new File(getFilesDir(),name),FoodImageIO.VIEWER_EDGE);
+        if(initial==null||rotation==0)return initial;
+        try {
+            Bitmap rotated=FoodStickerRenderer.rotateDisplay(initial,rotation);
+            if(rotated!=initial)initial.recycle();
+            return rotated;
+        } catch(RuntimeException|OutOfMemoryError unavailable) { return initial; }
+    }
+
+    private void switchViewerPhoto(final View viewer,final ZoomImageView image,final List<String> photos,final int[] rotations,
             final TextView counter,final int[] index,final int[] desired,final int candidate,final int direction){
         final long generation=++photoViewerGeneration;
         if(candidate==index[0])return;
         try{photoViewerExecutor.execute(()->{
             Bitmap bitmap=null;
-            if(generation==photoViewerGeneration)bitmap=decodeFileSampled(new File(getFilesDir(),photos.get(candidate)),1920);
+            if(generation==photoViewerGeneration)bitmap=decodeViewerPhoto(photos.get(candidate),rotations[candidate]);
             final Bitmap decoded=bitmap;
             runOnUiThread(()->{
                 if(generation!=photoViewerGeneration||photoOverlay!=viewer||viewer.getParent()!=content||rootStopped||isFinishing()||isDestroyed()){
@@ -16093,6 +16403,7 @@ public class MainActivity extends Activity {
                 }
                 if(decoded==null){desired[0]=index[0];showGlassToast("图片读取失败，已保留当前图片",Toast.LENGTH_SHORT);return;}
                 // Image, committed index and counter change together, only after successful decode.
+                updateViewerColorMode(viewer,decoded);
                 image.animate().cancel();image.setZoomBitmap(decoded);index[0]=candidate;
                 counter.setText((candidate+1)+"/"+photos.size());counter.setContentDescription("第"+(candidate+1)+"张，共"+photos.size()+"张");
                 image.setAlpha(1f);image.setTranslationX(ValueAnimator.areAnimatorsEnabled()?dp(46)*direction:0);
@@ -17940,10 +18251,12 @@ public class MainActivity extends Activity {
     }
 
     private String daySummary(String date) {
-        JSONObject day = dayReadSnapshot(date);
+        JSONObject day = days.optJSONObject(date);
+        if (day == null) day = new JSONObject();
         List<String> parts = new ArrayList<String>();
         for (MealOption meal : allMealOptions()) {
-            JSONObject mealObj = optObj(day, meal.key);
+            JSONObject mealObj = day.optJSONObject(meal.key);
+            if (mealObj == null) mealObj = new JSONObject();
             String text = mealObj.optString("text", "").trim();
             JSONArray photos = mealObj.optJSONArray("photos");
             JSONArray stickers = mealObj.optJSONArray("stickers");
@@ -18093,8 +18406,8 @@ public class MainActivity extends Activity {
         activeStickyHeader = glass;
         glass.setSource(scroll, false);
         FrameLayout headerHost = new FrameLayout(this);
-        headerHost.setPadding(dp(spaceByLayout(22, 20, 18)), dp(40),
-                dp(spaceByLayout(22, 20, 18)), dp(8));
+        headerHost.setPadding(dp(spaceByLayout(22, 20, 18)), dp(38),
+                dp(spaceByLayout(22, 20, 18)), dp(6));
         resetSystemTypefaceRecursive(header);
         headerHost.addView(header, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -18118,8 +18431,8 @@ public class MainActivity extends Activity {
         activeStickyHeader = glass;
         glass.setSource(source, continuous);
         FrameLayout headerHost = new FrameLayout(this);
-        headerHost.setPadding(dp(spaceByLayout(22, 20, 18)), dp(40),
-                dp(spaceByLayout(22, 20, 18)), dp(8));
+        headerHost.setPadding(dp(spaceByLayout(22, 20, 18)), dp(38),
+                dp(spaceByLayout(22, 20, 18)), dp(6));
         resetSystemTypefaceRecursive(header);
         headerHost.addView(header, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -19072,14 +19385,13 @@ public class MainActivity extends Activity {
         String mode = profile.optString("decoration", "yellow");
         UiTokens.configure(mode);
         boolean night = nightDecoration();
-        accent = night ? Color.rgb(224,184,103) : Color.rgb(135,88,46);
-        accentSoft = night ? Color.rgb(68,53,39) : Color.rgb(246,226,181);
-        // Paper stays warm; accents still honor the theme explicitly selected in personalization.
-        if ("green".equals(mode)) {accent = Color.rgb(68,133,83);accentSoft = Color.rgb(224,246,228);}
-        else if ("red".equals(mode)) {accent = Color.rgb(169,79,64);accentSoft = Color.rgb(255,226,222);}
-        else if ("blue".equals(mode)) {accent = Color.rgb(48,111,158);accentSoft = Color.rgb(219,240,255);}
-        else if ("night".equals(mode)) {accent=night?Color.rgb(202,211,231):Color.rgb(75,88,112);accentSoft=night?Color.rgb(63,72,90):Color.rgb(220,225,236);}
-        if(night && !"night".equals(mode)){accent=blendColor(accent,Color.WHITE,.35f);accentSoft=blendColor(accentSoft,UiTokens.card(true),.82f);}
+        accent = night ? 0xffefd381 : 0xff80650a;
+        accentSoft = UiTokens.softSurface(night);
+        if ("green".equals(mode)) accent = Color.rgb(68,133,83);
+        else if ("red".equals(mode)) accent = Color.rgb(169,79,64);
+        else if ("blue".equals(mode)) accent = Color.rgb(48,111,158);
+        else if ("night".equals(mode)) accent = night ? Color.rgb(202,211,231) : Color.rgb(75,88,112);
+        if (night && !"night".equals(mode)) accent = blendColor(accent, Color.WHITE, .35f);
         pageBgTop = UiTokens.paper(night); pageBgBottom = UiTokens.paper(night); textureMode = night ? 4 : 1;
     }
 
@@ -19170,6 +19482,21 @@ public class MainActivity extends Activity {
 
         @Override protected float getBottomFadingEdgeStrength(){return headerClipped?0:super.getBottomFadingEdgeStrength();}
 
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+            boolean intercept = super.onInterceptTouchEvent(event);
+            if (intercept && event.getActionMasked() == MotionEvent.ACTION_MOVE && getChildCount() > 0) {
+                // A book or settings row received DOWN. Begin from the actual takeover point.
+                startPull(event, getChildAt(0));
+            }
+            return intercept;
+        }
+
+        private void startPull(MotionEvent event, View child) {
+            lastY = event.getY();
+            child.animate().cancel();
+            elasticOffset = child.getTranslationY();
+        }
+
         @Override
         public boolean onTouchEvent(MotionEvent event) {
             if (getChildCount() == 0) {
@@ -19177,16 +19504,13 @@ public class MainActivity extends Activity {
             }
             View child = getChildAt(0);
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                lastY = event.getY();
-                child.animate().cancel();
-                elasticOffset = child.getTranslationY();
+                startPull(event, child);
             } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
                 float currentY = event.getY();
                 float delta = currentY - lastY;
                 lastY = currentY;
-                int bottom = Math.max(0, child.getHeight() - getHeight());
-                boolean pullingTop = getScrollY() <= 0 && delta > 0;
-                boolean pullingBottom = getScrollY() >= bottom && delta < 0;
+                boolean pullingTop = !canScrollVertically(-1) && delta > 0;
+                boolean pullingBottom = !canScrollVertically(1) && delta < 0;
                 if (pullingTop || pullingBottom) {
                     float limit = dp(92);
                     float resistance = 0.52f / (1f + Math.abs(elasticOffset) / limit * 1.7f);
@@ -19203,16 +19527,11 @@ public class MainActivity extends Activity {
                 }
             } else if (event.getAction() == MotionEvent.ACTION_UP
                     || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                long duration = 300L + Math.min(160L,
-                        Math.round(Math.abs(child.getTranslationY()) / Math.max(1f, dp(92)) * 160f));
-                child.animate().translationY(0f).setDuration(duration)
-                        .setInterpolator(new android.view.animation.PathInterpolator(0.18f, 0.82f, 0.22f, 1f))
-                        .withEndAction(new Runnable() {
-                            @Override
-                            public void run() {
-                                elasticOffset = 0f;
-                            }
-                        }).start();
+                if (child.getTranslationY() != 0f) {
+                    child.animate().translationY(0f).setDuration(240)
+                            .setInterpolator(UiTokens.motionEaseOut())
+                            .withEndAction(() -> elasticOffset = 0f).start();
+                }
             }
             return super.onTouchEvent(event);
         }
@@ -19625,6 +19944,9 @@ public class MainActivity extends Activity {
         private float paperElevation,paperTranslationZ;
         private final String date;
         private Bitmap outgoingScreen, retiredBackdrop, pageImage, coverImage;
+        private View retainedShelf;
+        private Drawable shelfPaper;
+        private float retainedAlpha;
         private Canvas pageCanvas;
         private boolean mediaRefreshPosted;
         private final Runnable refreshMedia = new Runnable() {
@@ -19688,11 +20010,35 @@ public class MainActivity extends Activity {
                 }
             }
             if(cover==null)sourceCover=null;
-            // One short-lived snapshot preserves the shelf until the growing book reveals its page.
-            // It is never stored, and capture failure leaves a fully usable live detail page.
-            if (captureBackdrop&&root != null && root.getWidth() > 0 && root.getHeight() > 0) {
-                if (!captureBackdrop()) { recycle(outgoingScreen); outgoingScreen = null; }
+            if (captureBackdrop && !retainShelf() && !captureBackdrop()) {
+                recycle(outgoingScreen);
+                outgoingScreen = null;
             }
+        }
+
+        // The ordinary shelf is a single attached root. Android can keep drawing its existing
+        // display list while the notebook replaces it, just like a regular page transition.
+        private boolean retainShelf() {
+            if (!content.isHardwareAccelerated() || content.getChildCount() != 1) return false;
+            View shelf = content.getChildAt(0);
+            if (!shelf.isLaidOut() || shelf.getWidth() != content.getWidth()
+                    || shelf.getHeight() != content.getHeight() || shelf.getBackground() != null) return false;
+            retainedAlpha = shelf.getAlpha();
+            shelfPaper = pageBackground();
+            shelf.setBackground(shelfPaper);
+            content.startViewTransition(shelf);
+            retainedShelf = shelf;
+            return true;
+        }
+
+        private void releaseShelf() {
+            if (retainedShelf == null) return;
+            View shelf = retainedShelf;
+            retainedShelf = null;
+            content.endViewTransition(shelf);
+            shelf.setAlpha(retainedAlpha);
+            if (shelf.getBackground() == shelfPaper) shelf.setBackground(null);
+            shelfPaper = null;
         }
 
         private boolean captureBackdrop() {
@@ -19729,7 +20075,10 @@ public class MainActivity extends Activity {
                 @Override public boolean onPreDraw() {
                     if(pending!=this){if(getViewTreeObserver().isAlive())getViewTreeObserver().removeOnPreDrawListener(this);return true;}
                     removePending();
-                    if (!ownsDetail() || outgoingScreen == null || !preparePaper()) { finish(); return true; }
+                    if (!ownsDetail() || (retainedShelf == null && outgoingScreen == null) || !preparePaper()) {
+                        finish();
+                        return true;
+                    }
                     startProgressAnimation(0,1,UiTokens.BOOK_OPEN_MS);
                     return true;
                 }
@@ -19760,7 +20109,8 @@ public class MainActivity extends Activity {
             }
         }
         private void drawPaperTexture(){
-            pageImage.eraseColor(Color.TRANSPARENT);
+            // The freshly allocated bitmap starts transparent. Only media refreshes need a clear.
+            if (paperHidden) pageImage.eraseColor(Color.TRANSPARENT);
             int saved=pageCanvas.save();Drawable background=paper.getBackground();
             Rect previous=background==null?null:background.copyBounds();
             boolean initializeOutline=previous!=null&&(previous.left!=0||previous.top!=0
@@ -19780,7 +20130,15 @@ public class MainActivity extends Activity {
             float sourceWidth=sourceCover==null?start.width():sourceCover.getWidth(),sourceHeight=sourceCover==null?start.height():sourceCover.getHeight();
             float r=Math.min(dp(UiTokens.BOOK_COVER_RADIUS_DP),Math.min(sourceWidth,sourceHeight)*.5f);
             sourceCornerX=r*pageImage.getWidth()/Math.max(1,sourceWidth);sourceCornerY=r*pageImage.getHeight()/Math.max(1,sourceHeight);
-            coverImage.eraseColor(Color.TRANSPARENT);Canvas canvas=new Canvas(coverImage);
+            if (coverImage == null) {
+                // On return, the true cover dimensions become available after the shelf is laid out.
+                int width = Math.min(pageImage.getWidth(), Math.max(1, Math.round(sourceWidth)));
+                int height = Math.min(pageImage.getHeight(), Math.max(1, Math.round(sourceHeight)));
+                coverImage = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            } else {
+                coverImage.eraseColor(Color.TRANSPARENT);
+            }
+            Canvas canvas = new Canvas(coverImage);
             if(sourceCover!=null){
                 canvas.scale(coverImage.getWidth()/(float)sourceCover.getWidth(),coverImage.getHeight()/(float)sourceCover.getHeight());Drawable background=sourceCover.getBackground();
                 if(background instanceof BookCoverDrawable){
@@ -19803,13 +20161,19 @@ public class MainActivity extends Activity {
         private void startProgressAnimation(final float from,final float to,long durationMs){
             stopAnimation();
             if(durationMs<=0||Math.abs(to-from)<.0001f||!ValueAnimator.areAnimatorsEnabled()){progress=to;finish();return;}
-            setPresentationTextures(pageImage,coverImage,outgoingScreen,notebookPaperPalette(notebookPageStyle())[0]);
-            setPresentationGeometry(start,target,sourceCornerX,sourceCornerY,dp(UiTokens.NOTEBOOK_RADIUS_DP));
+            if (closing) {
+                setPresentationTextures(pageImage, coverImage, null, notebookPaperPalette(notebookPageStyle())[0]);
+                setPresentationGeometry(start, target, sourceCornerX, sourceCornerY, dp(UiTokens.NOTEBOOK_RADIUS_DP));
+            }
             animatePresentation(from,to,durationMs,closing,closingFrom,closingStartOpening,new ComposeBookTransition.Listener(){
                 public void onFrame(float value,float left,float top,float right,float bottom){
                     if(finished)return;
                     progress=value;current.set(left,top,right,bottom);
-                    if(!ownsDetail())finish();
+                    if (retainedShelf != null) {
+                        float opacity = retainedAlpha * ComposeBookTransition.backdropOpacity(value);
+                        if (retainedShelf.getAlpha() != opacity) retainedShelf.setAlpha(opacity);
+                    }
+                    if (!ownsDetail()) finish();
                 }
                 public void onFinished(){finish();}
             });
@@ -19839,6 +20203,7 @@ public class MainActivity extends Activity {
             float presentedOpening=getPresentationOpening();
             closingStartOpening=Float.isFinite(presentedOpening)?presentedOpening:ComposeBookTransition.openingForProgress(progress);
             closingFrom.set(current.isEmpty()?target:current);
+            releaseShelf();
             retiredBackdrop=outgoingScreen;outgoingScreen=null;
             setPresentationTextures(pageImage,coverImage,null,notebookPaperPalette(notebookPageStyle())[0]);
             closing=true;setClickable(true);renderBookReturn(favorites);
@@ -19895,11 +20260,6 @@ public class MainActivity extends Activity {
                 pageCanvas = new Canvas(pageImage);
                 drawPaperTexture();
                 pageImage.prepareToDraw();
-                // Keep the short-lived cover transition texture at its source resolution,
-                // avoiding another full-page raster allocation for every open/close.
-                int coverWidth=Math.min(paper.getWidth(),Math.max(1,Math.round(sourceWidth)));
-                int coverHeight=Math.min(paper.getHeight(),Math.max(1,Math.round(sourceHeight)));
-                coverImage = Bitmap.createBitmap(coverWidth,coverHeight,Bitmap.Config.ARGB_8888);
                 if(captureCover)captureCoverTexture();
             } catch (OutOfMemoryError | RuntimeException unavailable) { return false; }
             paperAlpha=paper.getAlpha();paperElevation=paper.getElevation();paperTranslationZ=paper.getTranslationZ();
@@ -19928,6 +20288,7 @@ public class MainActivity extends Activity {
             removeCallbacks(refreshMedia); mediaRefreshPosted = false; pageCanvas = null;
             stopAnimation();
             disposePresentation();
+            releaseShelf();
             if(paperHidden&&paper!=null){paper.setElevation(paperElevation);paper.setTranslationZ(paperTranslationZ);paper.setAlpha(paperAlpha);}
             paperHidden = false;
             if(shelfCover!=null){shelfCover.setElevation(shelfElevation);shelfCover.setTranslationZ(shelfZ);shelfCover.setAlpha(shelfAlpha);shelfCover=null;}
@@ -20317,6 +20678,7 @@ public class MainActivity extends Activity {
         private float downY;
         private boolean moved;
         private boolean longPressed;
+        private boolean panOrScale;
 
         ZoomImageView(Context context) {
             super(context);
@@ -20433,11 +20795,13 @@ public class MainActivity extends Activity {
         @Override
         public boolean onTouchEvent(MotionEvent event) {
             scaleDetector.onTouchEvent(event);
-            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+            int action=event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
                 downX = lastX = event.getX();
                 downY = lastY = event.getY();
                 moved = false;
                 longPressed = false;
+                panOrScale = zoom > 1.02f;
                 cancelLongPressCheck();
                 if (longPressHandler != null) {
                     final float pressX = downX;
@@ -20457,7 +20821,15 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
-            if (event.getAction() == MotionEvent.ACTION_MOVE) {
+            if(action==MotionEvent.ACTION_POINTER_DOWN||action==MotionEvent.ACTION_POINTER_UP){
+                panOrScale=true;
+                moved=true;
+                cancelLongPressCheck();
+                int remaining=action==MotionEvent.ACTION_POINTER_UP&&event.getActionIndex()==0?1:0;
+                lastX=event.getX(remaining);lastY=event.getY(remaining);
+                return true;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
                 float movedX = Math.abs(event.getX() - downX);
                 float movedY = Math.abs(event.getY() - downY);
                 if (!moved && (movedX > dp(9) || movedY > dp(9) || scaleDetector.isInProgress())) {
@@ -20475,14 +20847,14 @@ public class MainActivity extends Activity {
                 lastY = event.getY();
                 return true;
             }
-            if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 cancelLongPressCheck();
                 if (longPressed) {
                     return true;
                 }
                 float dx = event.getX() - downX;
                 float dy = event.getY() - downY;
-                if (zoom <= 1.02f && Math.abs(dx) > dp(46) && Math.abs(dx) > Math.abs(dy) * 1.2f
+                if (action==MotionEvent.ACTION_UP && !panOrScale && zoom <= 1.02f && Math.abs(dx) > dp(46) && Math.abs(dx) > Math.abs(dy) * 1.2f
                         && swipeHandler != null) {
                     swipeHandler.onSwipe(dx < 0 ? 1 : -1);
                 }
@@ -20545,9 +20917,16 @@ public class MainActivity extends Activity {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path star = new Path();
         private boolean favorite;
+        private final boolean navigation;
 
         FavoriteStarView(Context context) {
+            this(context, false);
+        }
+
+        FavoriteStarView(Context context, boolean navigation) {
             super(context);
+            this.navigation = navigation;
+            if (navigation) paint.setPathEffect(new android.graphics.CornerPathEffect(dp(3)));
             setWillNotDraw(false);
         }
 
@@ -20566,6 +20945,18 @@ public class MainActivity extends Activity {
             float size = Math.min(getWidth(), getHeight());
             float cx = getWidth() / 2f;
             float cy = getHeight() / 2f;
+            if (navigation) {
+                buildStarPath(star, cx, cy + size * .022f, size * .30f, size * .155f);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(accentSoft);
+                canvas.drawPath(star, paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeJoin(Paint.Join.ROUND);
+                paint.setStrokeWidth(dp(2));
+                paint.setColor(accent);
+                canvas.drawPath(star, paint);
+                return;
+            }
             buildStarPath(star, cx, cy, size * 0.30f, size * 0.15f);
             paint.setStrokeJoin(Paint.Join.ROUND);
             paint.setStrokeCap(Paint.Cap.ROUND);
@@ -20669,6 +21060,8 @@ public class MainActivity extends Activity {
                 drawContact(canvas, cx, cy, s);
             } else if ("update".equals(type)) {
                 drawUpdate(canvas, cx, cy, s);
+            } else if ("github".equals(type)) {
+                drawGitHub(canvas, cx, cy, s);
             } else if ("info".equals(type)) {
                 drawInfo(canvas, cx, cy, s);
             } else if ("backup".equals(type) || "download".equals(type)) {
@@ -20781,17 +21174,36 @@ public class MainActivity extends Activity {
         }
 
         private void drawUpdate(Canvas canvas, float cx, float cy, float s) {
-            rect.set(cx - s * 0.22f, cy - s * 0.22f, cx + s * 0.22f, cy + s * 0.22f);
-            canvas.drawArc(rect, 35, 255, false, paint);
+            float r = s * 0.24f;
             path.reset();
-            path.moveTo(cx + s * 0.18f, cy - s * 0.18f);
-            path.lineTo(cx + s * 0.27f, cy - s * 0.18f);
-            path.lineTo(cx + s * 0.24f, cy - s * 0.07f);
+            path.addCircle(cx, cy, r, Path.Direction.CW);
+            path.moveTo(cx - r * 0.42f, cy - r * 0.04f);
+            path.lineTo(cx, cy - r * 0.46f);
+            path.lineTo(cx + r * 0.42f, cy - r * 0.04f);
+            path.moveTo(cx, cy - r * 0.46f);
+            path.lineTo(cx, cy + r * 0.46f);
             canvas.drawPath(path, paint);
-            canvas.drawLine(cx, cy - s * 0.08f, cx, cy + s * 0.13f, paint);
-            canvas.drawLine(cx, cy + s * 0.13f, cx - s * 0.08f, cy + s * 0.05f, paint);
-            canvas.drawLine(cx, cy + s * 0.13f, cx + s * 0.08f, cy + s * 0.05f, paint);
-            canvas.drawLine(cx - s * 0.15f, cy + s * 0.24f, cx + s * 0.15f, cy + s * 0.24f, paint);
+        }
+
+        private void drawGitHub(Canvas canvas, float cx, float cy, float s) {
+            float u = s / 42f;
+            int saved = canvas.save();
+            canvas.translate(cx, cy);
+            path.reset();
+            path.moveTo(-3.5f * u, 10 * u);
+            path.quadTo(-3.8f * u, 6 * u, -2.5f * u, 4.5f * u);
+            path.cubicTo(-9 * u, 4 * u, -12 * u, -u, -8 * u, -5.5f * u);
+            path.quadTo(-8.8f * u, -8 * u, -8 * u, -10 * u);
+            path.quadTo(-6 * u, -10 * u, -3.5f * u, -8.3f * u);
+            path.quadTo(0, -9.2f * u, 3.5f * u, -8.3f * u);
+            path.quadTo(6 * u, -10 * u, 8 * u, -10 * u);
+            path.quadTo(8.8f * u, -8 * u, 8 * u, -5.5f * u);
+            path.cubicTo(12 * u, -u, 9 * u, 4 * u, 2.5f * u, 4.5f * u);
+            path.quadTo(3.8f * u, 6 * u, 3.5f * u, 10 * u);
+            path.moveTo(-3.5f * u, 8 * u);
+            path.cubicTo(-9 * u, 9 * u, -7.5f * u, 5 * u, -10.5f * u, 5 * u);
+            canvas.drawPath(path, paint);
+            canvas.restoreToCount(saved);
         }
 
         private void drawInfo(Canvas canvas, float cx, float cy, float s) {
@@ -22885,6 +23297,7 @@ public class MainActivity extends Activity {
         View itemView;
         String foodId;
         View mediaContent;
+        TodayFoodDrag homeDrag;
         List<String> stackNames;
         List<View> stackChildViews;
         boolean[] stackExpandedState;
@@ -22931,7 +23344,7 @@ public class MainActivity extends Activity {
             if (feedback) {
                 playMediaEditFeedback();
             }
-            shakeMediaItem(item, 0, baseRotation);
+            if(homeDrag==null)shakeMediaItem(item,0,baseRotation);
         }
 
         void exitEdit() {

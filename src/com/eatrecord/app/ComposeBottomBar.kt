@@ -82,10 +82,10 @@ class ComposeBottomBar(context: Context, private val listener: Listener) : Frame
     private data class Appearance(
         val tab: Int = 0,
         val today: Boolean = false,
-        val accent: Int = 0xffe8b537.toInt(),
-        val surface: Int = 0xfffffdf7.toInt(),
-        val ink: Int = 0xff573f2f.toInt(),
-        val secondary: Int = 0xff85705b.toInt(),
+        val accent: Int = UiTokens.bottomBarAccent(false, UiTokens.navLensTint()),
+        val surface: Int = UiTokens.card(false),
+        val ink: Int = UiTokens.ink(false),
+        val secondary: Int = UiTokens.secondary(false),
         val night: Boolean = false,
         val active: Boolean = true,
         val menu: Boolean = false,
@@ -271,10 +271,14 @@ class ComposeBottomBar(context: Context, private val listener: Listener) : Frame
     fun contentTopOnScreen(): Int {
         val location = IntArray(2)
         getLocationOnScreen(location)
-        val geometry = Geometry(width.toFloat(), height.toFloat(), resources.displayMetrics.density,
-            if (appearance.today) 1f else 0f, 0f)
-        return location[1] + geometry.bar.top.roundToInt()
+        return location[1] + height - contentInsetFromBottom()
     }
+
+    fun contentInsetFromBottom(): Int =
+        ((CENTER_FROM_BOTTOM_DP + BAR_HALF_HEIGHT_DP) * resources.displayMetrics.density).roundToInt()
+
+    fun clearanceBelowBar(): Int =
+        ((CENTER_FROM_BOTTOM_DP - BAR_HALF_HEIGHT_DP) * resources.displayMetrics.density).roundToInt()
 
     fun containsInteractivePoint(x: Float, y: Float): Boolean {
         if (!appearance.active || visibility != VISIBLE) return false
@@ -741,8 +745,8 @@ class ComposeBottomBar(context: Context, private val listener: Listener) : Frame
             val barWidth = min(available, 278*d) * (1-presence) + min(available-66*d, 244*d) * presence
             val groupWidth = barWidth + 66*d*presence
             val left = (width-groupWidth)/2
-            centerY = height-44*d
-            bar.set(left, centerY-32*d, left+barWidth, centerY+32*d)
+            centerY = height-CENTER_FROM_BOTTOM_DP*d
+            bar.set(left, centerY-BAR_HALF_HEIGHT_DP*d, left+barWidth, centerY+BAR_HALF_HEIGHT_DP*d)
             slot = barWidth/3
             setCircle(main, left+barWidth+38*d, centerY, 28*d)
             setCircle(capture, main.centerX(), centerY-66*d*menu, 24*d)
@@ -775,14 +779,6 @@ class ComposeBottomBar(context: Context, private val listener: Listener) : Frame
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val path = Path()
         private val penPath = createPenPath()
-        private val compactPenPath = Path().apply {
-            moveTo(-6*density, 6*density)
-            lineTo(4.7f*density, -9.1f*density)
-            lineTo(8.7f*density, -6.1f*density)
-            lineTo(-2*density, 9*density)
-            lineTo(-7*density, 11*density)
-            close()
-        }
         private val sparklePath = Path().apply {
             moveTo(0f, -1f)
             quadTo(.18f, -.18f, 1f, 0f)
@@ -920,22 +916,10 @@ class ComposeBottomBar(context: Context, private val listener: Listener) : Frame
             paint.style=Paint.Style.STROKE;paint.strokeWidth=density*.8f;paint.color=alpha(colors.ink,if(colors.night)35 else 25);canvas.drawPath(path,paint)
             val ink=if(kind==0)colors.ink else blend(colors.ink,colors.accent,.28f)
             val icon=canvas.save();canvas.translate(rect.centerX(),rect.centerY())
-            paint.strokeWidth=2*density;paint.strokeCap=Paint.Cap.ROUND;paint.strokeJoin=Paint.Join.ROUND;paint.color=ink
-            when(kind){
-                0 -> addMealGlyph(canvas)
-                1 -> sparkle(canvas,0f,0f,11*density)
-                else -> penGlyph(canvas)
-            }
+            setIconStroke(ink)
+            if (kind == 1) sparkle(canvas, 0f, 0f, 11*density)
+            else canvas.drawPath(penPath, paint)
             canvas.restoreToCount(icon);canvas.restoreToCount(layer)
-        }
-
-        private fun addMealGlyph(canvas: AndroidCanvas) {
-            val saved = canvas.save()
-            canvas.translate(-7*density, -1*density)
-            paint.style = Paint.Style.STROKE
-            canvas.drawPath(compactPenPath, paint)
-            canvas.restoreToCount(saved)
-            sparkle(canvas, 9*density, 0f, 6.5f*density)
         }
 
         private fun sparkle(canvas: AndroidCanvas,x: Float,y: Float,r: Float) {
@@ -950,69 +934,82 @@ class ComposeBottomBar(context: Context, private val listener: Listener) : Frame
             canvas.restoreToCount(saved)
         }
 
-        private fun penGlyph(canvas: AndroidCanvas) {
-            paint.style = Paint.Style.STROKE
-            canvas.drawPath(penPath, paint)
-        }
-
         private fun createPenPath(): Path = Path().apply {
             val d = density
-            moveTo(-9*d, 5*d)
-            lineTo(4*d, -8*d)
-            quadTo(6*d, -10*d, 8*d, -8*d)
-            lineTo(10*d, -6*d)
-            quadTo(11*d, -4*d, 9*d, -2*d)
-            lineTo(-4*d, 11*d)
-            lineTo(-11*d, 12*d)
+            moveTo(-10*d, 10*d)
+            lineTo(-8.7f*d, 4*d)
+            lineTo(4.4f*d, -9.1f*d)
+            quadTo(6.2f*d, -10.9f*d, 8*d, -9.1f*d)
+            lineTo(9.1f*d, -8*d)
+            quadTo(10.9f*d, -6.2f*d, 9.1f*d, -4.4f*d)
+            lineTo(-4*d, 8.7f*d)
             close()
-            moveTo(2*d, -6*d)
-            lineTo(7*d, -1*d)
-            moveTo(-10*d, 15*d)
-            lineTo(10*d, 15*d)
+            moveTo(2.6f*d, -7.3f*d)
+            lineTo(7.3f*d, -2.6f*d)
         }
 
         private fun createTabPath(index: Int): Path = Path().apply {
             val d = density
             when (index) {
                 0 -> {
-                    moveTo(-9*d, 0f)
-                    cubicTo(-8*d, 12*d, 8*d, 12*d, 9*d, 0f)
-                    moveTo(-11*d, 0f)
-                    lineTo(11*d, 0f)
-                    moveTo(-4*d, 12*d)
-                    lineTo(4*d, 12*d)
-                    moveTo(-4*d, -10*d)
-                    lineTo(-4*d, -5*d)
-                    moveTo(3*d, -12*d)
-                    lineTo(3*d, -5*d)
+                    addCircle(0f, 0f, 10.8f*d, Path.Direction.CW)
+                    moveTo(-3.7f*d, -3.3f*d)
+                    lineTo(-3.7f*d, -2.2f*d)
+                    moveTo(3.7f*d, -3.3f*d)
+                    lineTo(3.7f*d, -2.2f*d)
+                    moveTo(-4.4f*d, 2*d)
+                    cubicTo(-2.5f*d, 5.6f*d, 2.5f*d, 5.6f*d, 4.4f*d, 2*d)
                 }
                 1 -> {
-                    addOval(-9*d, -9*d, -1*d, 4*d, Path.Direction.CW)
-                    addCircle(-5*d, -13*d, 2*d, Path.Direction.CW)
-                    addOval(3*d, -1*d, 10*d, 11*d, Path.Direction.CW)
-                    addCircle(6*d, -5*d, 1.8f*d, Path.Direction.CW)
-                    transform(Matrix().apply { setRotate(-19f) })
+                    // Closed journal with a bound left edge, page block and ribbon.
+                    moveTo(-8.7f*d, 8.1f*d)
+                    lineTo(-8.7f*d, -7.2f*d)
+                    cubicTo(-8.7f*d, -9*d, -7.2f*d, -10.5f*d, -5.4f*d, -10.5f*d)
+                    lineTo(7.3f*d, -10.5f*d)
+                    quadTo(8.7f*d, -10.5f*d, 8.7f*d, -9.1f*d)
+                    lineTo(8.7f*d, 5.7f*d)
+                    lineTo(-6.3f*d, 5.7f*d)
+                    cubicTo(-7.6f*d, 5.7f*d, -8.7f*d, 6.8f*d, -8.7f*d, 8.1f*d)
+                    cubicTo(-8.7f*d, 9.4f*d, -7.6f*d, 10.5f*d, -6.3f*d, 10.5f*d)
+                    lineTo(8.7f*d, 10.5f*d)
+                    moveTo(7.3f*d, 5.7f*d)
+                    lineTo(7.3f*d, 10.5f*d)
+                    moveTo(-1.5f*d, -10.5f*d)
+                    lineTo(-1.5f*d, -2.1f*d)
+                    lineTo(1.4f*d, -4.1f*d)
+                    lineTo(4.3f*d, -2.1f*d)
+                    lineTo(4.3f*d, -10.5f*d)
                 }
                 else -> {
-                    addCircle(0f, -6*d, 4.2f*d, Path.Direction.CW)
-                    moveTo(-10*d, 12*d)
-                    cubicTo(-10*d, 1*d, 10*d, 1*d, 10*d, 12*d)
+                    addCircle(0f, -6.3f*d, 4.1f*d, Path.Direction.CW)
+                    moveTo(-10*d, 10.4f*d)
+                    cubicTo(-9.6f*d, 5.4f*d, -5.6f*d, 1.9f*d, 0f, 1.9f*d)
+                    cubicTo(5.6f*d, 1.9f*d, 9.6f*d, 5.4f*d, 10*d, 10.4f*d)
                 }
             }
         }
 
         private fun glyph(canvas: AndroidCanvas,index: Int,x: Float,y: Float,color: Int) {
-            val d=density
-            val centerCorrection=when(index){1->2*d;2->-.9f*d;else->0f}
-            val saved=canvas.save();canvas.translate(x,y+centerCorrection)
-            paint.color=color;paint.shader=null;paint.style=Paint.Style.STROKE;paint.strokeWidth=1.85f*d
-            paint.strokeCap=Paint.Cap.ROUND;paint.strokeJoin=Paint.Join.ROUND
+            val saved = canvas.save()
+            canvas.translate(x, y)
+            setIconStroke(color)
             canvas.drawPath(tabPaths[index], paint)
             canvas.restoreToCount(saved)
+        }
+
+        private fun setIconStroke(color: Int) {
+            paint.shader = null
+            paint.color = color
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.9f*density
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeJoin = Paint.Join.ROUND
         }
     }
 
     companion object {
+        private const val CENTER_FROM_BOTTOM_DP = 44f
+        private const val BAR_HALF_HEIGHT_DP = 32f
         private const val MAIN_FEEDBACK = -1
         private fun rootTab(index: Int): Int = if (index == 2) 3 else index
         private fun tabIndex(tab: Int): Float = if(tab==0)0f else if(tab==1)1f else 2f

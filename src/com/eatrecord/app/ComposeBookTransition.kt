@@ -293,7 +293,7 @@ open class ComposeBookTransition(context: Context) : FrameLayout(context) {
 
         fun draw(canvas: AndroidCanvas, state: Scene, frame: PresentedFrame, progress: Float, width: Float, height: Float) {
             val page = state.page
-            val backdropAlpha = if (page == null) 1f else if (state.closing) 0f else (1 - progress / .24f).coerceIn(0f, 1f)
+            val backdropAlpha = if (page == null) 1f else if (state.closing) 0f else backdropOpacity(progress)
             if (state.backdrop != null && backdropAlpha > 0f) {
                 screen.set(0f, 0f, width, height)
                 bitmapPaint.alpha = (255 * backdropAlpha).toInt()
@@ -343,6 +343,7 @@ open class ComposeBookTransition(context: Context) : FrameLayout(context) {
     }
 
     companion object {
+        @JvmStatic fun backdropOpacity(progress: Float): Float = (1f - progress / .24f).coerceIn(0f, 1f)
         @JvmStatic fun openingForProgress(progress: Float): Float = ((progress - .02f) / .70f).coerceIn(0f, 1f)
         private fun smooth(value: Float): Float = value * value * (3 - 2 * value)
         private fun mix(from: Float, to: Float, amount: Float) = from + (to - from) * amount

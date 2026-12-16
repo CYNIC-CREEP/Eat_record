@@ -28,7 +28,8 @@
 | `PageCrossfade/GestureSpring/NotebookPageMotion/NotebookTurnRenderer` | 子页面转场、共享弹簧、记录本连续状态与纸张绘制 |
 | `FoodCaptureActivity/MealCameraController/MealCameraProvider` | Camera2取景、最小公开倍率、JPEG与受控URI |
 | `FoodDraftStore/NutritionStore/FoodAnalysisJobService` | 独立草稿、共享存储锁、后台队列与取消/世代保护 |
-| `FoodCutoutEngine`＋`native/eatvision.cpp` | 离线抠图：IS-Net512、U²-NetP回退、EdgeTAM单图增强 |
+| `FoodCutoutEngine`＋`native/eatvision.cpp`＋`native/held_food.hpp` | 离线抠图，IS-Net 512 与 U²-NetP 320 共用手持主体判断，EdgeTAM 可选增强，自动结果按二值蒙版合成 |
+| `AppUpdateCheck`＋`AppUpdateFeed` | 手动检测正式更新，网盘优先，GitHub Release 提供独立清单 |
 | `FoodAnalysisClient`、`FoodAnalysisResult`、`FoodRecognitionPolicy`、`FoodRecognitionSetup` | 自备HTTPS视觉API、流式/结构化校验、来源授权与首用选择 |
 | `ApiCredentialPolicy/FoodRecognitionRetirement/RetiredRecognitionCache` | 凭据世代、旧识别路线退役与限定私有缓存清理 |
 | `FoodUi/FoodProcessingDialog/FoodWeeklyActivity` | 详情、确认预览及独立周报 |
@@ -45,25 +46,23 @@ beta.33已移除旧SAM源码、JNI声明、构建与空打包链；当前仅nati
 
 ComposeBottomBar提供无可见文字的三图标浮动胶囊、水滴选择面及仅今日根页显示的餐食菜单。Java通过onTab/onCapture/onWrite接入导航及按时间归类的拍照/相册和手写入口，Compose Animatable与弹簧负责底部视觉，旧Java底栏绘制层和动画实例退出实际View树。菜单及主按钮的显隐目标同时影响胶囊宽度，逻辑隐藏即移除交互语义，子按钮充分分离后才接收点击。
 
-该局部ComposeView安装自己的Lifecycle、SavedState、ViewModel及Recomposer，Activity生命周期通过桥接方法驱动。主题提交及实际uiMode配置变化会重建内部ComposeView和Recomposer，保留外层Appearance、导航回调与owner，外层重新挂载时绑定新的View树owner。触摸区域取实际胶囊和圆形按钮，透明区域让页面继续接收手势。原生DOWN启动反馈，短按UP在压力达到0.86后保留速度回落，长按继续至1并维持。按压独立使用有界帧时间并继承系统动画倍率，长帧最多推进1/30秒，反馈时钟持续运行，位置和菜单继续有界时钟。胶囊持续拥有横拖，按当前位置和触摸增量跟手，UP提交最近Tab一次，CANCEL恢复原选择并清理捕获状态。右侧主按钮最大放大24%，与左侧膨胀独立。beta.10主图标为左右排列的简笔与四角星组合。阴影按材质一次生成小纹理，绘制复用几何和静态图标路径。按压／拖动数值在draw读取，语义启用按阈值更新，菜单只触发placement，presence变化才更新命中布局测量。根页跟手通过followRootPosition传入，释放后从当前位移与速度回到目标。底栏在整页导航准备期暂停局部呈现时钟，准备完成后从当前状态接续。
+该局部ComposeView安装自己的Lifecycle、SavedState、ViewModel及Recomposer，Activity生命周期通过桥接方法驱动。主题提交及实际uiMode配置变化会重建内部ComposeView和Recomposer，保留外层Appearance、导航回调与owner，外层重新挂载时绑定新的View树owner。触摸区域取实际胶囊和圆形按钮，透明区域让页面继续接收手势。原生DOWN启动反馈，短按UP在压力达到0.86后保留速度回落，长按继续至1并维持。按压独立使用有界帧时间并继承系统动画倍率，长帧最多推进1/30秒，反馈时钟持续运行，位置和菜单继续有界时钟。胶囊持续拥有横拖，按当前位置和触摸增量跟手，UP提交最近Tab一次，CANCEL恢复原选择并清理捕获状态。右侧主按钮最大放大24%，与左侧膨胀独立。底栏绘制笑脸、书本、人像和单支笔，暖黄色填充取自UiTokens。阴影按材质一次生成小纹理，绘制复用几何和静态图标路径。按压／拖动数值在draw读取，语义启用按阈值更新，菜单只触发placement，presence变化才更新命中布局测量。根页跟手通过followRootPosition传入，释放后从当前位移与速度回到目标。底栏在整页导航准备期暂停局部呈现时钟，准备完成后从当前状态接续。
 
 MainActivity的软件Canvas截图临时排除Compose宿主。书本快照继续由独立活底栏呈现，主题快照额外绘入上一帧底栏，主题揭示层统一覆盖页面和新底栏。底部业务按原页面身份接收，触发当前时间对应的拍照／相册和手写编辑入口，菜单退出沿即时目标收起。构建细节及验证见V063_BETA3_REPORT.md。
 
 ## 页面呈现边界
 
-今日／足迹／我由RootPagePager保留三个attached根View，RootPageMotion继续拥有0..2连续位置和最终目标，底栏身份仍为0／1／3。0.6.2-beta.1返修恢复HEAD原横移：translationX=(index-position)×width，alpha=1；点击沿用0.48秒响应弹簧，手势MOVE直接1:1、可停留和反向，松手按原速度／位移规则吸附（0.4秒响应）。上一轮RootTabFade已删除，不再默认交叉淡化，不叠两套呈现控制。退出页禁焦点／触摸／无障碍，缓存、日历内部手势和静止根边界不变。
+今日／足迹／我由RootPagePager保留三个attached根View，RootPageMotion继续拥有0..2连续位置和最终目标，底栏身份仍为0／1／3。0.6.2-beta.1返修恢复HEAD原横移：translationX=(index-position)×width，alpha=1；点击沿用0.48秒响应弹簧，手势MOVE直接1:1、可停留和反向，松手按原速度／位移规则吸附（0.4秒响应）。上一轮RootTabFade已删除，不再默认交叉淡化，不叠两套呈现控制。根页滑动过程中，已移入手指下方的目标页接收输入。在列表尚未移到触点时，首次纵滑直接交给目标列表的滚动处理，避免点中离开页。识别出横向意图后才重新接管根页位移。
 
 0.6.2及0.6.3-beta.1／beta.2的Java底栏使用BottomNavMotion、BottomNavIndicator、BottomNavLens和BottomNavBackdrop。beta.3的实际界面由前述ComposeBottomBar接管，这些旧视觉类保留为历史实现及测试依赖。根页仍由RootPagePager拥有，普通设置子页继续PageCrossfade。历史视觉参数见V062_BETA2_REPORT.md。
 
 TodayDayPager／HomeCalendarView／TodayWeekStrip按RootPager的静止owner启停，隐藏时保留位置／目标并暂停输入和弹簧，不detach回收餐图；旧根回调须同时核对世代和实例。SharedPreferences的日记／资料变化只标脏，主页面、内部日期手势、弹窗及子页面转场完成后才重建，保留待完成日期目标及当前滚动。提醒跳今日强制更新，跨午夜标脏；后台内存压力释放根页，回前台重建。缓存增加首次准备成本，减少后续输入路径开销；不能据此宣称设备零卡顿。
 
-PageCrossfade只负责层级子页面，根页继续RootPagePager。beta.3起普通“我”设置走显式smoothSettingsSwap：450ms线性时钟，SettingsTransitionMath按时间横坐标求解用户的分段Bezier，新旧页面各0.25W协同位移，RTL镜像；新内容0.15..0.55 easeOutCubic、旧内容0..0.30淡出。复用sticky_paper_header原标记，旧标题0..0.16退出／新标题0.16..0.34接入，避免正常进退的双标题。前20%新内容禁输入／焦点／无障碍，旧退出层不拥有交互。原页面标志仍拥有业务身份，render一次；视觉end只清理，Slide对象身份撤销旧Animator／preDraw。beta.7普通settings新页先在旧页不透明覆盖下完成一次正常窗口绘制，随后单次帧回调才建立硬件缓存并启动原时钟，修正冷页透明状态预建缓存导致的夜间灰卡片。Slide同时拥有首次绘制监听和回调，取消时一并撤销。beta.7原生截图确认Me、Other首次与子页返回颜色一致，详见V062_BETA7_NIGHT_CARD_REPORT.md。有限settingsScrollPositions只存原页面标志对应的滚动整数，不是新返回栈；pop在布局时恢复。
+0.6.4-beta.11 起，足迹和收藏间的进退使用 PageCrossfade.runShelfFavorites，按整页宽度移动 480ms。0.6.4-beta.12 起，从设置项进入子页时按点击位置向四周展开，返回时收回原项，沿用 NavigationTransitionHistory 核对来源。容器使用 AnimationFrameClock 限制慢帧后的推进，按系统动画倍率播放。缺少可用来源时保留原回退路径和滚动位置恢复。收藏入口按 favoriteRecordsFromBooks 返回足迹或数据与安全。中断及多根页面保留合成帧回退。
 
-beta.3需求纠正仅“其他设置→餐次管理”例外：PageCrossfade委托SettingsContainerTransform为视觉owner，480ms/Bezier(.25,0,.25,1)，上下共用smooth(e/.62)、左右e、圆角r×(1-e²)。固定父快照在Path外提供背景，不透明容器承接原卡色/边框。来源快照只有内容，局部向目标标题baseline接近，装饰先退；共同identity取标题/正文安全显现较小值，来源前40%退出、目标标题/正文后60%统一在最终坐标进入。来源绘制Rect与page/bounds/baseline元数据反向续接，原导航owner/scroll恢复后重测锚点及安全降级继续拥有业务状态。Bitmap数量保持三张、一个Overlay，API29+原纸面缓存与原始主题色像素承托继续使用。该模式为beta.4继续保留的默认基线。
+其他有来源控件的容器转场由PageCrossfade委托SettingsContainerTransform，固定采用方案A：480ms/Bezier(.25,0,.25,1)，四边同smooth(e/.90)。A在同一Session/Layer内使用一次准备帧，完整旧视觉覆盖新真实根View的一次正常硬件绘制，随后有界帧回调捕获稳定Bitmap，再隐藏真实根并运行原时钟，业务render仍只提交一次。A不缓存或重放过渡Paper，固定主题paperPixel与可变card fillPixel独立，后段逐渐透出真实root Paper。快速反向可短期保留当前合成帧，按现有纹理实际字节数检查32MiB并在捕获完成后回收。捕获/动画/清理继续同一owner与实例校验。SETTINGS_CONTAINER_MOTION_ENABLED=false回退普通设置转场，系统动画0直接归位。当前通用入口与来源恢复规则见下文；历史试点及A/B过程见V062_BETA4_AB_REPORT.md与V062_BETA6_A_FIX_REPORT.md。
 
-beta.6按用户最新反馈将A设为餐次试点默认，480ms/Bezier(.25,0,.25,1)，四边同smooth(e/.90)。beta.5的B为历史选择，临时selector仍保留0基线/1A/2B的安全回退。A在同一Session/Layer内使用一次准备帧，完整旧视觉覆盖新真实根View的一次正常硬件绘制，随后有界帧回调捕获稳定Bitmap，再隐藏真实根并运行原时钟，业务render仍只提交一次。A不缓存或重放过渡Paper，固定主题paperPixel与可变card fillPixel独立，后段逐渐透出真实root Paper。快速反向可短期保留当前合成帧，按现有纹理实际字节数检查32MiB并在捕获完成后回收。捕获/动画/清理继续同一owner与实例校验。SETTINGS_CONTAINER_MOTION_ENABLED=false回退普通设置转场，系统动画0直接归位。最终真机验收和剩余限制见V062_BETA6_A_FIX_REPORT.md与CURRENT_TASK.md，历史A/B见V062_BETA4_AB_REPORT.md。
-
-特殊云同步／回收站／收藏／媒体等继续原480ms独立ease及全宽不透明横移，不全局替换PageCrossfade默认模式。所有模式沿用实际旧View／中断合成帧、同主题纸面补底、局部bounds裁剪、32MiB硬件层预算及原清理路径；仅中断／多direct roots合成一帧，不复制业务View或增加订阅。配置／后台／零动画安全归位并恢复alpha／位移／背景／padding／焦点／层。原API33确认返回、按键／防重复和24dp内部边缘提交保留；没有接入预测返回进度。SETTINGS_MOTION_ENABLED可独立关闭新模式，不影响根页及底栏。记录本开合由下节的局部Compose宿主管理。NotebookPageMotion继续拥有内部翻页位置与目标，复用整页端点View及原折页渲染器。折页渐变、矩阵及稳定viewport边界修正继续保留。
+云同步／回收站／媒体等特殊页面有各自的转场入口，不全局替换PageCrossfade默认模式。所有模式沿用实际旧View／中断合成帧、同主题纸面补底、局部bounds裁剪、32MiB硬件层预算及原清理路径；仅中断／多direct roots合成一帧，不复制业务View或增加订阅。配置／后台／零动画安全归位并恢复alpha／位移／背景／padding／焦点／层。原API33确认返回、按键／防重复和24dp内部边缘提交保留；没有接入预测返回进度。SETTINGS_MOTION_ENABLED可独立关闭新模式，不影响根页及底栏。记录本开合由下节的局部Compose宿主管理。NotebookPageMotion继续拥有内部翻页位置与目标，复用整页端点View及原折页渲染器。折页渐变、矩阵及稳定viewport边界修正继续保留。
 
 ## Compose记录本开合
 
@@ -71,7 +70,7 @@ beta.6按用户最新反馈将A设为餐次试点默认，480ms/Bezier(.25,0,.25
 
 宿主安装独立Lifecycle、SavedState、ViewModel、Recomposer及有界呈现时钟。姿态每帧原地计算一次，Canvas复用Camera、矩阵、画笔及BitmapShader，封面按源尺寸捕获，纸页保留原尺寸。beta.10使用跟随当前圆角的低透明外沿，源封面态外沿透明度为零，纹理prepareToDraw提前准备，Java的分段曲面绘制和开合Choreographer循环已移除。BookCoverGeometry及其JVM测试已退役，原文件保全于build/v063b8/retired-source。当前渲染验证采用Compose宿主和实际OnDraw帧，零进度同值返回直接清理。
 
-beta.10点击封面先显示一次来源抬起反馈，再由同一世代准备页面与纹理。纸页已布局时在preDraw捕获并启动，纸页捕获后保留与原生View尺寸一致的背景bounds，并按需刷新圆角outline，防止首次软件绘制消费尺寸更新后留下空边界。返回先提交实际书架或收藏页，定位最新日期封面，缺失时退到入口日期或实际返回页。新封面捕获临时修正背景bounds并在finally恢复。目标封面alpha／Z临时隐藏，结束恢复。返回时实时书架承托背景，打开中反向保留旧背景纹理至清理完成。内部翻页中的返回先归最近真实端点。切页、尺寸、窗口及生命周期取消准备监听和旧请求，先释放Composition和Recomposer再回收纹理，结束只恢复与释放。业务与媒体写入继续使用原路径。当前实现与验证见[V063_BETA10_REPORT.md](V063_BETA10_REPORT.md)。
+beta.10点击封面先显示一次来源抬起反馈，再由同一世代准备页面与纹理。纸页已布局时在preDraw捕获并启动，纸页捕获后保留与原生View尺寸一致的背景bounds，并按需刷新圆角outline，防止首次软件绘制消费尺寸更新后留下空边界。返回先提交实际书架或收藏页，定位最新日期封面，缺失时退到入口日期或实际返回页。新封面捕获临时修正背景bounds并在finally恢复。目标封面alpha／Z临时隐藏，结束恢复。0.6.4-beta.11 的开本动画在硬件加速且书架为单个可用根视图时，短暂保留真实书架，按原进度淡出，返回和取消时结束视图转场并恢复背景与透明度。其他情形保留位图回退。合本按实际落点封面尺寸生成纹理。内部翻页中的返回先归最近真实端点。切页、尺寸、窗口及生命周期取消准备监听和旧请求，先释放Composition和Recomposer再回收纹理，结束只恢复与释放。业务与媒体写入继续使用原路径。当前实现与验证见[V063_BETA10_REPORT.md](V063_BETA10_REPORT.md)。
 
 返回按钮DOWN直接呈现按下态；负向转场在一次真实OnDraw后post准备工作，不用固定等待，generation在tab／前进／dialog／pause／config／destroy取消过期返回。0.6.3-beta.2起，干净、同日期／尺寸且无待完成日期目标的今日、Me与书架根页可复用已布局实例。今日餐图在重新attach时按新世代异步重载，外层导航结束后恢复日期与交互所有权。离开根页前若日期尚未归位，保存明确目标并强制按目标重建，避免缓存attach的nearest覆盖用户日期选择。
 
@@ -79,9 +78,9 @@ beta.10点击封面先显示一次来源抬起反馈，再由同一世代准备�
 
 设置“记录本”集中书架子页、封面纸张、记录图片边框、翻页／内容摆放／分享；“照片查看”只管原图背景，食物贴纸轮廓与界面疏密留个性化。存储键及expanded/original等值不变。迹有收藏入口；按用户要求移除Me重复的饮食助手／营养师入口，今日原有营养师入口保留。Me偏好设置按个性化、智能助手、其他设置排列；智能助手管理API与两类独立授权，返回Me。其他设置“恢复出厂”仅保留原有外观默认值恢复项，确认和记录保护不变。收藏来源只在点击后的close action清理，书本返回收藏仍保留来源。API输出兼容选项默认折叠高级。未用餐文案只用于提示，不写成餐食。
 
-beta.8将方案A泛化为PageCrossfade.runContainer。Main的settingRow点击外层同步提供来源View，正文/标题/页面用键值tag标记，原默认tag继续供业务使用。NavigationTransitionHistory为最多64条纯字符串视觉来源记录，业务flags决定实际返回目标，render后再验证父子身份。返回在父页与scroll恢复后查找真实来源，支持嵌套/跳层/收藏多父；无来源重入失效旧记录，跨入口不复用旧page纹理。通用测量仅计可见正文，逐行延后未完整展开的文字，hint按整字段处理。CaptureAppearance仅在捕获作用域移除PaperComponents.Paper并恢复padding/callback。适用同宿主选项导航已推广，独立Activity/书本/图片/弹窗/根手势各自持有现有呈现。完整覆盖和验证边界见V062_BETA8_NAVIGATION_REPORT.md。
+beta.8将方案A泛化为PageCrossfade.runContainer。Main的settingRow点击外层同步提供来源View，正文/标题/页面用键值tag标记，原默认tag继续供业务使用。NavigationTransitionHistory为最多64条纯字符串视觉来源记录，业务flags决定实际返回目标，render后再验证父子身份。返回在父页与scroll恢复后查找真实来源，支持嵌套/跳层；无来源重入失效旧记录，跨入口不复用旧page纹理。通用测量仅计可见正文，逐行延后未完整展开的文字，hint按整字段处理。CaptureAppearance仅在捕获作用域移除PaperComponents.Paper并恢复padding/callback。适用同宿主选项导航已推广，独立Activity/书本/图片/弹窗/根手势各自持有现有呈现。完整覆盖和验证边界见V062_BETA8_NAVIGATION_REPORT.md。
 
-0.6.3-beta.1将底栏的子页退出交给显式整页导航回调，沿用480ms时钟，目标页先在旧页覆盖下完成正常绘制。根页互切由RootPagePager处理，液态底栏延续既有弹簧。开本使用原主题像素与单独纸纹捕获背景，新纸页完成首次正常绘制后捕获并启动原1000ms时钟，取消统一撤销准备回调与纹理。验证范围见V063_BETA1_REPORT.md。
+底栏的子页退出由显式整页导航回调管理，沿用480ms时钟，目标页先在旧页覆盖下完成正常绘制。根页互切由RootPagePager处理，底栏使用局部Compose弹簧。记录本开合的捕获、时长与清理统一遵循本节的Compose实现。
 
 0.6.3-beta.2将根导航准备与运动阶段分开。BottomNavIndicator在准备期间暂停帧回调，AnimationFrameClock从准备完成后的首帧重新建立时间基准。PageCrossfade在缓存准备后的下一帧发出onReady并启动原480ms动画。RootPagePager通过canOwnInput守卫在外层转场结束后恢复今日的日期联动，干净且日期匹配的今日层级可复用。 beta.3的底栏采用Compose连续帧时钟，PageCrossfade的页面准备和RootPagePager的输入所有权继续沿用。
 
@@ -105,11 +104,16 @@ MealTime按手机本地小时确定新增餐次，5／11／16／23点为切换�
 
 FoodUi详情内提供独立餐次字样点击区域，循环午→早→夜→晚→午。修正使用NutritionStore.LOCK读取最新食物并移动引用，与队列路由一次提交。食物识别身份和营养字段保留，页面在弹窗或原图查看结束后刷新。
 
+0.6.4-beta.1的DiaryJson共用单日JSON切片扫描，供投影索引及文字保存使用。文字保存仅序列化目标日期，保留其他日期的原字节，兼容旧JSONObject格式的回退解析，完成回执仍提供完整日记快照。存储锁及失败重试沿用MealTextSave。
+
+同版EdgeTAM单图解码器使用三槽点／框提示。自动路径保留原框提示及高置信主体守卫，增加主体内部点的保守纠偏。CutoutEditor新增智能框选，先按所选区域与邻近背景放大编码，再把模型蒙版映射回完整原图。FoodCutoutSelection用一条工作线程和一个等待位置拥有独立位图快照，通过弱引用及请求身份交付。退出、窗口隐藏及尺寸变化取消旧请求，运行中的任务在完成时释放快照。框选结果作为一条512×512字节蒙版命令进入原32步撤销历史，显示及保存继续使用原图与蒙版。
+
 ## 数据与事务边界
 
 - `SharedPreferences("eat_record_prefs")` 中 `days_json` 为饮食日记、`profile_json` 为设置/资料；照片、透明图和下载字体位于应用私有目录。
 - 餐次键：breakfast、lunch、afternoon_tea、dinner、snack。餐次内保留旧text/photos/stickers，增量foodItems保存菜名、来源、展示角度、营养及估算依据。
 - 新餐图先入独立FoodDraftStore；用户明确确定才进入days_json。草稿/后台队列不进入应用备份、云同步或营养汇总，打开/预载页面不创建空日记。
+- 同一份食物保留一个 foodItems ID 和一份营养。首张照片沿用顶层媒体字段，附加角度写入 photoAngles，coverPhoto 选择封面。首页的 foodOrder 独立存储卡片顺序。拖动合并保留落点记录和原记录的拆分资料，解除后恢复来源餐次、备注和营养。备份枚举全部原图和透明图。选图发起的营养估算先入草稿，核对后更新原记录。
 - 手动修整在内存维护蒙版，最多撤销／重做32步（含重置），双指和取消不提交；较早笔画合入单张检查点。轮廓复用FoodStickerRenderer，以单任务低分辨率异步预览跟随修边，眼睛只控制本窗口显示；关闭后回收并拒绝迟到结果。保存仍用原图×蒙版，不烘焙展示轮廓。
 - UI与worker在 `NutritionStore.LOCK` 下读取最新数据后按字段合并；手动热量优先。analysisId/epoch/识别来源及授权世代防止迟到任务复活取消记录。
 - 0.6.1记录本热量输入默认只读同步各餐识别值，显式修改后按餐覆盖（manualCaloriesByMeal），当天汇总使用手填餐次＋其余餐次最新识别值；旧整日manualCaloriesTotal保持兼容。表单监听更新时保护已编辑草稿，保存仅合并已编辑字段，收藏只写favorite；消费／收藏／直接保存不把AI值固化为手填。
@@ -126,7 +130,7 @@ FoodUi详情内提供独立餐次字样点击区域，循环午→早→夜→�
 2. 餐图/营养师API：直连用户自行配置的HTTPS Chat Completions端点。营养师读取授权的记录，不等同于餐图上传；项目服务器不代理模型，不内置公共付费Key。
 3. 应用只读分发由`AppDownloadClient`访问`https://pan.freefeng.icu`，支持账号相对路径`/eat record`与游客路径`/24.Personal/2_EatRecord`。账号会话仅在内存使用，游客请求采用匿名上下文。新手教程随当前APK以assets/help/getting-started.md打包，本机展示，不再拉取可能推荐退役能力的旧远端文档。
 
-0.6.3-beta.1由AppDownloadClient同时支持应用账号相对路径和游客路径，AppUpdateCheck按原位置、游客位置顺序判断versionCode，发现新版本后返回该来源的下载信息。游客读取采用匿名请求，字体优先读取游客fonts并可回退原位置，默认内置字体与已下载字体继续复用。关于该软件提供GitHub仓库入口，检测回调按会话世代及页面身份接收。
+0.6.4-beta.13 起，用户点击检测更新时，先读原目录及游客目录。主机不可达或无法核实清单时，改从公开仓库 CYNIC-CREEP/Eat_record 最新正式 Release 读取 update.json。网盘阶段最多 7 秒，检测总时限 15 秒。核对清单摘要、标签及 APK 元数据，只提示较高的正式版本。下载需用户主动点击，交由浏览器处理。离开关于页或应用退到后台后取消等待并作废旧请求。字体仍优先读取游客目录并可回退原目录。
 
 百度管理根为`/baidu/03.工具/24.Personal/2_EatRecord`，游客根为`/24.Personal/2_EatRecord`。游客目录已有五种字体、五份许可、教程及正式0.6.3/code213清单。0.6.3的APK、同发布提交源码及资料已同步归档，应用只读和游客完整下载校验见[V063_PUBLISH_REPORT.md](V063_PUBLISH_REPORT.md)。实施清单与设备验收状态见[DISTRIBUTION_MIGRATION_PLAN.md](DISTRIBUTION_MIGRATION_PLAN.md)。
 
@@ -136,9 +140,11 @@ API Key输入为密码模式，禁自动填充／文本状态保存。删除入�
 
 详情reload只读，不清缓存／使根失效；餐次编辑关闭仅保存真实变更并恢复pending，不无条件重建或清后继窗口。食物详情先确认安全现存来源并成功创建原图查看器，才关闭原详情；失败保留原窗口。查看器覆盖期间RootDirty／餐图刷新只保留pending，当前owner关闭后恢复；旧关闭动画不得清掉新viewer。
 
-beta.34原图首开及切换在独立单线程队列解码，旧请求用世代／owner取消，成功时原子更新图像、索引和计数；读取失败保留旧图。缩略图同key合并弱引用订阅，key含文件版本，缓存失效世代拦旧结果；后台内存清理转主线程，长边控制采样。空白餐纸只引导下方星标，图案不添加；字体弹窗按内容收缩，同时遵守父高度与最大高度。
+beta.34原图首开及切换在独立单线程队列解码，旧请求用世代／owner取消，成功时原子更新图像、索引和计数。读取失败保留旧图。缩略图同key合并弱引用订阅，key含文件版本，缓存失效世代拦旧结果。后台内存清理转主线程，长边控制采样。字体弹窗按内容收缩，同时遵守父高度与最大高度。
 
-beta.35夜间共享顶栏透明，整页由同一Paper背景提供纸色和无纹理标题区；滚动容器顶部预留96dp、正文12dp，首屏108dp起点与原布局一致，clipToPadding及顶部渐隐阻止内容进入标题区。标题空白处不透传点击，按钮／外层手势保留。滚动恢复等实际布局后的preDraw，明暗配置回调使用本轮保存的目标；保留原位500ms明暗过渡，不重建Activity。AppDayTheme/AppNightTheme明确区分，夜间资源不再继承浅色主题。具体设备的颜色以实际HWUI和手机截图验收，局部软件draw通过不代表真机通过。
+今日页的周历承担日期选择。今日热量、今日营养和「这一周的味道」在同一行轮换显示。各自的胶囊背景、描边、轻阴影和内容一起移动。默认显示所选日热量，左滑看碳水和蛋白质，右滑看周报入口，可循环切换。周报统计本周一至今天。周报按日期范围解析日记，概览、趋势和五项营养使用等距卡片，缺少营养记录时以横线占位。点营养卡可查看五项营养素。热量弹窗的目标编辑展开时只显示取消和保存操作，收起后恢复完成按钮。餐纸到摘要和底栏的间距相同，点右上弧形折角，在「当天记录」的四个圆形按钮里选择早、午、晚或夜。空态保留碗图标和单行轮换问候。
+
+夜间共享顶栏透明，整页由同一Paper背景提供纸色和无纹理标题区；滚动容器顶部预留96dp、正文12dp，首屏108dp起点与原布局一致，clipToPadding及顶部渐隐阻止内容进入标题区。标题空白处不透传点击，按钮／外层手势保留。滚动恢复等实际布局后的preDraw，明暗配置回调使用本轮保存的目标；日夜切换使用下文的圆形揭示，不重建Activity。AppDayTheme/AppNightTheme明确区分，夜间资源不再继承浅色主题。具体设备的颜色以实际HWUI和手机截图验收，局部软件draw通过不代表真机通过。
 
 ## 分发与资料维护
 
@@ -151,14 +157,11 @@ beta.35夜间共享顶栏透明，整页由同一Paper背景提供纸色和无�
 ## 0.6.1交互增量
 
 - AdvisorPager位于RootPagePager的今日页内部，把今日餐纸与真实营养师页纵向排列，复用GestureSpring；触摸仲裁在MainActivity，隐藏今日freeze，返回resume。距离/速度门槛、取消/多指、重抓与尺寸/后台清理均与当前owner绑定；正常滚动到边界后再新起一次切页手势。隐藏营养师只读准备，首次提交进入再允许原自动分析；日期切换归位后更新隐藏页。
-- nightSnackEnabled默认false，控制新增餐次选择；历史餐次可见性仍由旧记录内容决定。“其他设置 > 全局 > 餐次管理 > 开启夜宵”管理，替代无条件四餐入口。
 - 收起的周历按dailyCalorieGoal与FoodUi.displayCalories只读投影显示每日胶囊水位，0摄入不填水／未设目标保持原样，达标封顶。有目标时非今日／非选中日期用淡虚线容器，今日提示细实线、选中保留原实线标记；水色很淡。水位绑定日期，独立于移动选中标记。DayCell缓存比率，绘制不读JSON／偏好；仅目标日期960ms微幅晃动，展开、隐藏、失去根owner或系统关闭动画时停动，静止无循环刷新。月历只显示原选中提示，不显示水位；描边向内避开祖先clip，当天cell的selected背景透明，避免覆盖父级标记。
 - Beta.7日期淡化按月历pageMonth／周历固定自然年月，future仅管理可选性；周历参照不随选日、跨月滑动和根页重建改变，防整排明暗翻转。周波动采用稳定weekday细差，保持单目标与静止无刷新。营养概览内联展开每日目标草稿，只有显式保存才在锁内合并最新profile的dailyCalorieGoal；当前弹窗原位更新，根页沿用modal关闭后的延后刷新，保留日期和滚动。
 - Beta.8将日期文字淡化与热量进度层分开：非本月只淡化文字，水位／水面线／虚线容器保持相同的基础淡色强度，不能再乘文字alpha，否则历史水位会近乎消失。0摄入仍不填水，水位算术和单目标波动规则不变。
 - ThemeModeIcon位于我页顶栏右侧；ThemeRevealView在root坐标系按按钮中心揭示新主题，保留快照上限32MiB。圆心、四角覆盖、20dp羽化与同一半径推进；新主题为实际重建的UiTokens/Android日夜主题，不是黑白覆盖。系统栏由既有窗口主题同步，系统栏本身不截入应用圆形图层。设置页不再提供旧夜间开关。
 
 0.6.1-beta.2修正：主页面可见性统一通过rootPagesVisible识别AdvisorPager包裹关系，底栏点击仍调用保留RootPagePager而非层级转场。营养师键盘遮挡只由固定root/可见窗口计算，不从平移host计算。日夜扩散1440ms，250ms图标由揭示层独占绘制并连续形变，旧快照省略图标、真实新按钮在交接前透明；图标墨色随同一圆形半径变化，禁止揭示后突然重置transform。
-
-0.6.1-beta.3补充：营养师当前可见时切换根页仍保留实际营养师画面作为出场页；PageCrossfade按本轮owner提供同一ease进度驱动底栏位置/宽度，根页初始化不得抢写。中断取当前呈现位置，结束/取消释放owner。餐次管理成为独立preferences子页，夜宵键/默认值不变，配置更新保留子页，返回恢复其他设置滚动。
 
 0.6.1-beta.4补充：营养师成为根页0内部的纵向子页，离开它与普通主页共用RootPagePager和RootPageMotion，点击路径不重建/重挂页面、不新增preDraw或层准备等待；根页0显示营养师时暂停Today日期写权，数据刷新延至允许时机。根页1/2真正归位后才静默复位纵向Today，保留原返回落点。生命周期、配置及后台缓存恢复同时考虑纵向状态和对应滚动；实际advisor owner绑定root/page0/父链。今日两个添加控件随同一垂直位置和1-progress透明度呈现，取消回位，不在越过slop时突然隐藏。层级设置和设置恢复分支继续原PageCrossfade，不改日夜参数、数据格式或模型授权。

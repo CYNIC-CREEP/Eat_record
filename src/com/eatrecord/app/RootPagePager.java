@@ -7,6 +7,7 @@ import android.view.MotionEvent;
 import android.view.ViewParent;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ScrollView;
 
 /** Three retained root sheets. Input frames only update render transforms, never create pages. */
 final class RootPagePager extends FrameLayout {
@@ -16,6 +17,7 @@ final class RootPagePager extends FrameLayout {
         default void onRelease(int index,float velocityPagesPerSecond){onTarget(index);}
         void onRest(int index);
         default boolean canOwnInput(){return true;}
+        default ScrollView arrivingScroll() { return null; }
     }
     private final View[] pages;
     private final Listener listener;
@@ -23,6 +25,7 @@ final class RootPagePager extends FrameLayout {
     private final GestureSpring gestureSpring,tapSpring;
     private final int[] focusPolicies=new int[3];
     private boolean frozen,homeOwned,ownershipKnown;
+    private ScrollView scrollDuringArrival;
     RootPagePager(Context context,View[] pages,int selected,Listener listener){
         super(context);this.pages=pages;this.listener=listener;motion=new RootPageMotion(selected);
         setClipChildren(true);setClipToPadding(true);setFocusable(true);setClickable(true);setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -109,9 +112,31 @@ final class RootPagePager extends FrameLayout {
         if(day instanceof TodayDayPager)((TodayDayPager)day).setRootActive(active);
         if(calendar instanceof HomeCalendarView)((HomeCalendarView)calendar).setRootActive(active);
     }
-    // While a root sheet is moving, taps cannot activate an outgoing cached page.
-    // MainActivity still owns horizontal grab/reverse input before this dispatch.
-    @Override public boolean onInterceptTouchEvent(MotionEvent event){return !canOwnInput()||isInteracting()||super.onInterceptTouchEvent(event);}
+    @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+        if (!canOwnInput() || motion.isDragging()) return true;
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN && isAnimating()) {
+            // The arriving sheet can take input as soon as it is under the finger.
+            // Never route a tap to the departing sheet.
+            float x = event.getX() - selectedPage().getX();
+            if (x < 0 || x >= selectedPage().getWidth()) return true;
+        }
+        return super.onInterceptTouchEvent(event);
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            // An early vertical drag may start before the incoming list reaches this X.
+            // Feed just its scroll handler, so the same gesture can scroll without clicking a row.
+            scrollDuringArrival = isAnimating() && canOwnInput() && listener != null
+                    ? listener.arrivingScroll() : null;
+        }
+        if (scrollDuringArrival == null) return super.onTouchEvent(event);
+        scrollDuringArrival.onTouchEvent(event);
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) scrollDuringArrival = null;
+        return true;
+    }
+
     @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
         super.onLayout(changed,l,t,r,b);positionPages();
     }
@@ -119,5 +144,9 @@ final class RootPagePager extends FrameLayout {
         super.onSizeChanged(w,h,ow,oh);
         if(ow>0&&(w!=ow||h!=oh)){cancelSprings();motion.reset(motion.target());positionPages();if(listener!=null)listener.onRest(motion.target());}
     }
-    @Override protected void onDetachedFromWindow(){freeze();super.onDetachedFromWindow();}
+    @Override protected void onDetachedFromWindow(){
+        scrollDuringArrival = null;
+        freeze();
+        super.onDetachedFromWindow();
+    }
 }

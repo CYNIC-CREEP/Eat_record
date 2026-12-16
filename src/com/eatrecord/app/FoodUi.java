@@ -34,6 +34,8 @@ public final class FoodUi {
             ready.accept(current.getAsBoolean()&&previewDetails(date,meal,file));
         }
         void processing(String date,String meal,String source);
+        void addAngles(String date,String meal,String id);
+        void estimateAngle(String date,String meal,String id,String source);
         /** Existing hosts may use the warm paper accent; MainActivity supplies its active theme. */
         default int detailAccentColor(){return night()?Color.rgb(68,53,39):Color.rgb(246,226,181);}
     }
@@ -45,17 +47,31 @@ public final class FoodUi {
     private void message(String s){Toast.makeText(a,s,Toast.LENGTH_LONG).show();}
     /** The home is a journal; nutrition and management live behind an explicit tap. */
     public AlertDialog details(String date,String meal,JSONObject snapshot){
+        return details(date, meal, snapshot, "");
+    }
+
+    AlertDialog details(String date,String meal,JSONObject snapshot,String selectedFile){
         host.reload();JSONObject latest=NutritionStore.find(NutritionStore.meal(host.days(),date,meal),snapshot.optString("id"));
         final JSONObject item=latest==null?snapshot:latest;
+        JSONObject selected=FoodPhotos.angle(item,selectedFile);
+        final JSONObject angle=selected==null?FoodPhotos.cover(item):selected;
+        final boolean showBackground=FoodPhotoPreview.showBackground(host.profile());
         final String[] currentMeal={meal};
         LinearLayout content=new LinearLayout(a);content.setOrientation(1);content.setPadding(dp(22),dp(32),dp(22),dp(32));content.setTag("food_detail");
         FrameLayout media=new FrameLayout(a);media.setTag("food_detail_media");
         TextView loading=text("正在加载图片…",13,false);loading.setGravity(Gravity.CENTER);loading.setTag("food_detail_loading");
-        final DetailImage image=new DetailImage(a,a.getFilesDir(),item,host.night(),FoodStickerRenderer.style(a),loading);
+        final DetailImage image=new DetailImage(a,a.getFilesDir(),angle,host.night(),FoodStickerRenderer.style(a),loading,showBackground);
         image.setTag("food_detail_image");image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        image.setContentDescription(item.optString("dishName","食物贴纸")+"，点击查看原图");
+        image.setContentDescription(item.optString("dishName","食物贴纸")+"，点击放大查看");
         media.addView(image,new FrameLayout.LayoutParams(-1,-1));media.addView(loading,new FrameLayout.LayoutParams(-1,-1));
         content.addView(media,new LinearLayout.LayoutParams(-1,dp(190)));
+        int count=FoodPhotos.all(item).size();
+        if(count>1){
+            TextView photoCount=text(count+" 张照片",12,false);
+            photoCount.setGravity(Gravity.CENTER);
+            photoCount.setTextColor(UiTokens.secondary(host.night()));
+            content.addView(photoCount);
+        }
         LinearLayout nameRow=new LinearLayout(a);nameRow.setGravity(Gravity.CENTER);nameRow.setPadding(0,dp(10),0,dp(8));
         TextView mealPrefix=text(DayFoodEntries.prefix(meal),19,true);mealPrefix.setTag("food_detail_meal");mealPrefix.setGravity(Gravity.CENTER);
         mealPrefix.setMinHeight(dp(48));mealPrefix.setMinWidth(dp(48));
@@ -87,8 +103,9 @@ public final class FoodUi {
             mealPrefix.setText(DayFoodEntries.prefix(currentMeal[0]));
             mealPrefix.setContentDescription("餐次"+DayFoodEntries.mealTitle(currentMeal[0])+"，点击切换为"+DayFoodEntries.mealTitle(FoodMealAssignment.nextMeal(currentMeal[0])));
             JSONObject mealRecord=NutritionStore.meal(host.days(),date,currentMeal[0]);
-            String remark=mealRecord==null?"":mealRecord.optString("text");
-            note.setText("餐次备注\n"+remark);note.setVisibility(remark.trim().isEmpty()?View.GONE:View.VISIBLE);
+            String remark=item.optString(FoodPhotos.NOTE,mealRecord==null?"":mealRecord.optString("text"));
+            note.setText((item.has(FoodPhotos.NOTE)?"食物备注":"餐次备注")+"\n"+remark);
+            note.setVisibility(remark.trim().isEmpty()?View.GONE:View.VISIBLE);
         };updateMealLabel.run();
         ScrollView scroll=new CompactDetailScroll(content,nutritionEnd);scroll.setTag("food_detail_scroll");
         scroll.setVerticalScrollBarEnabled(true);scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);scroll.addView(content);
@@ -104,8 +121,8 @@ public final class FoodUi {
         });
         image.setOnClickListener(v->{
             if(previewOpening[0]||a.isFinishing()||a.isDestroyed())return;
-            String preview=preferredPreviewFile(a.getFilesDir(),item);
-            if(preview.isEmpty()){message("图片文件已不存在，餐食详情已保留");return;}
+            String preview=FoodPhotoPreview.file(a.getFilesDir(),angle,showBackground);
+            if(preview.isEmpty()){message(showBackground?"图片文件已不存在":"贴纸暂不可用，可开启显示背景查看原照片");return;}
             previewOpening[0]=true;
             try{host.previewDetails(date,currentMeal[0],preview,()->dialog.isShowing()&&!a.isFinishing()&&!a.isDestroyed(),opened->{
                 if(!dialog.isShowing())return;
@@ -137,6 +154,7 @@ public final class FoodUi {
                 new ThreadPoolExecutor.AbortPolicy());
         private final File original,cutout;
         private final boolean night;
+        private final boolean showBackground;
         private final String border;
         private final int rotation;
         private final TextView loading;
@@ -145,8 +163,12 @@ public final class FoodUi {
         private int generation;
         private boolean released;
         DetailImage(Activity activity,File directory,JSONObject item,boolean night,String border,TextView loading){
+            this(activity,directory,item,night,border,loading,false);
+        }
+        DetailImage(Activity activity,File directory,JSONObject item,boolean night,String border,TextView loading,boolean showBackground){
             super(activity);this.night=night;this.border=border;this.loading=loading;
             String source=item.optString("sourcePhoto"),sticker=item.optString("cutoutFile");
+            this.showBackground=showBackground;
             original=NutritionStore.safeName(source)?new File(directory,source):null;
             cutout=NutritionStore.safeName(sticker)?new File(directory,sticker):null;
             rotation=NutritionStore.displayRotation(item);
@@ -160,23 +182,25 @@ public final class FoodUi {
             clear();final int token=generation;
             loading.setText("正在加载图片…");loading.setVisibility(View.VISIBLE);
             final WeakReference<DetailImage> target=new WeakReference<>(this);
-            final File source=original,sticker=cutout;final boolean dark=night;final String style=border;final int angle=rotation;
+            final File source=original,sticker=cutout;final boolean dark=night,background=showBackground;final String style=border;final int angle=rotation;
             try{request=LOADERS.submit(()->{
-                final Bitmap bitmap=prepare(source,sticker,dark,style,angle);
+                final Bitmap bitmap=prepare(source,sticker,dark,style,angle,background);
                 if(!MAIN.post(()->{
                     DetailImage view=target.get();
                     if(view==null||view.released||!view.isAttachedToWindow()||view.generation!=token){recycle(bitmap);return;}
                     view.request=null;view.displayed=bitmap;view.setImageBitmap(bitmap);
-                    view.loading.setText(bitmap==null?"图片暂时无法显示":"");view.loading.setVisibility(bitmap==null?View.VISIBLE:View.GONE);
+                    view.loading.setText(bitmap == null ? (background ? "图片暂时无法显示" : "贴纸暂不可用") : "");
+                    view.loading.setVisibility(bitmap==null?View.VISIBLE:View.GONE);
                 }))recycle(bitmap);
             });}catch(java.util.concurrent.RejectedExecutionException busy){loading.setText("图片加载繁忙，请稍后重新打开");}
         }
-        private static Bitmap prepare(File source,File sticker,boolean night,String style,int rotation){
+        private static Bitmap prepare(File source,File sticker,boolean night,String style,int rotation,boolean background){
             Bitmap current=null;
             try{
                 if(Thread.currentThread().isInterrupted())return null;
-                current=sticker==null?null:thumbnail(sticker);boolean outlined=current!=null;
-                if(current==null&&source!=null)current=thumbnail(source);
+                current=background?FoodImageIO.decode(source,1024):null;
+                boolean outlined=false;
+                if(current==null&&sticker!=null){current=thumbnail(sticker);outlined=current!=null;}
                 if(current!=null&&outlined&&!Thread.currentThread().isInterrupted()){
                     Bitmap bordered;
                     try{bordered=FoodStickerRenderer.create(current,Math.max(7,Math.max(current.getWidth(),current.getHeight())/40),style,night);}
@@ -197,12 +221,7 @@ public final class FoodUi {
     }
     /** Select an existing original, then its saved cutout; never escape private media storage. */
     static String preferredPreviewFile(File files,JSONObject item){
-        if(files==null||item==null)return "";
-        for(String key:new String[]{"sourcePhoto","cutoutFile"}){
-            String name=item.optString(key);
-            if(NutritionStore.safeName(name)&&new File(files,name).isFile())return name;
-        }
-        return "";
+        return FoodPhotoPreview.file(files,item,true);
     }
     /** First view is the photo and the complete macro grid; the rest stays in this same scroll. */
     private final class CompactDetailScroll extends ScrollView {
@@ -250,70 +269,214 @@ public final class FoodUi {
         return source;
     }
     private static double linearColor(int channel){double value=channel/255.0;return value<=.04045?value/12.92:Math.pow((value+.055)/1.055,2.4);}
-    public AlertDialog dayNutrition(String date){
-        SummaryPanel panel=new SummaryPanel(date);
-        SummaryScroll scroll=new SummaryScroll();scroll.setTag("day_nutrition_scroll");scroll.setVerticalScrollBarEnabled(false);scroll.addView(panel);panel.scroll=scroll;
-        AlertDialog dialog=builder().setTitle("当天营养与热量目标").create();dialog.setView(scroll,0,0,0,0);
-        TextView done=text("完成",15,false);done.setTag("day_nutrition_done");done.setMinHeight(dp(48));done.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);done.setOnClickListener(v->dialog.dismiss());
-        panel.addView(done,new LinearLayout.LayoutParams(-1,-2));
-        dialog.setOnDismissListener(d->panel.close());dialog.show();PaperComponents.styleDialog(dialog,host.night());return dialog;
+    enum Nutrient {
+        CARBS("碳水", "carbsG", "g"),
+        PROTEIN("蛋白质", "proteinG", "g"),
+        FAT("脂肪", "fatG", "g"),
+        FIBER("膳食纤维", "fiberG", "g"),
+        SODIUM("钠", "sodiumMg", "mg");
+
+        final String label, key, unit;
+
+        Nutrient(String label, String key, String unit) {
+            this.label = label;
+            this.key = key;
+            this.unit = unit;
+        }
+
+        String amount(JSONObject totals) {
+            return totals.optInt("count") > 0 ? format(totals.optDouble(key)) + " " + unit : "—";
+        }
     }
-    public View summary(final String date){return new SummaryPanel(date);}
-    /** One editor and one dialog owner; no draft target is written before explicit Save. */
-    private final class SummaryPanel extends LinearLayout {
+
+    private static boolean isToday(String date) {
+        return HomeCalendarDates.key(Calendar.getInstance()).equals(date);
+    }
+
+    AlertDialog dayNutrients(String date) {
+        JSONObject totals = NutritionStore.totals(host.days().optJSONObject(date));
+        LinearLayout body = new LinearLayout(a);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24), 0, dp(24), 0);
+        body.setTag("day_nutrients");
+        TextView title = text(isToday(date) ? "今日营养" : "当日营养", 20, false);
+        title.setIncludeFontPadding(false);
+        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        body.addView(title, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout rows = new LinearLayout(a);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        for (Nutrient nutrient : Nutrient.values()) {
+            rows.addView(PaperComponents.nutrientRow(a, host.night(), nutrient.label, nutrient.amount(totals)),
+                    new LinearLayout.LayoutParams(-1, -2));
+        }
+        LinearLayout.LayoutParams table = new LinearLayout.LayoutParams(-1, -2);
+        table.topMargin = table.bottomMargin = dp(2);
+        body.addView(rows, table);
+
+        AlertDialog dialog = builder().create();
+        TextView done = text("完成", 15, false);
+        done.setMinHeight(dp(48));
+        done.setMinWidth(dp(56));
+        done.setGravity(Gravity.TOP | Gravity.END);
+        done.setIncludeFontPadding(false);
+        // Share the whitespace with the 48dp touch target. Mirror the visible ink, including at small font sizes.
+        Rect doneInk = nutrientTextBounds(done);
+        int edge = dp(22);
+        int inner = Math.max(dp(11), done.getMinHeight() - edge - doneInk.height());
+        padNutrientText(title, nutrientTextBounds(title), edge, inner);
+        padNutrientText(done, doneInk, inner, edge);
+        done.setOnClickListener(v -> dialog.dismiss());
+        LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(-2, -2);
+        action.gravity = Gravity.END;
+        body.addView(done, action);
+        SummaryScroll scroll = new SummaryScroll();
+        scroll.addView(body);
+        dialog.setView(scroll, 0, 0, 0, 0);
+        dialog.show();
+        PaperComponents.styleDialog(dialog, host.night());
+        return dialog;
+    }
+
+    private static Rect nutrientTextBounds(TextView label) {
+        Rect ink = new Rect();
+        String value = label.getText().toString();
+        label.getPaint().getTextBounds(value, 0, value.length(), ink);
+        return ink;
+    }
+
+    private static void padNutrientText(TextView label, Rect ink, int top, int bottom) {
+        Paint.FontMetricsInt line = label.getPaint().getFontMetricsInt();
+        label.setPadding(0, Math.max(0, top - (ink.top - line.ascent)),
+                0, Math.max(0, bottom - (line.descent - ink.bottom)));
+    }
+
+    private static final int CALORIE_DIALOG_GAP_DP = 16;
+
+    public AlertDialog dayCalories(String date) {
+        CaloriePanel panel = new CaloriePanel(date);
+        SummaryScroll scroll = new SummaryScroll();
+        scroll.setTag("day_nutrition_scroll");
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(panel);
+        AlertDialog dialog = builder().create();
+        dialog.setView(scroll, 0, 0, 0, 0);
+        TextView done = panel.done;
+        done.setTag("day_nutrition_done");
+        done.setMinHeight(dp(48));
+        done.setGravity(Gravity.END | Gravity.TOP);
+        done.setOnClickListener(v -> dialog.dismiss());
+        LinearLayout.LayoutParams doneParams = new LinearLayout.LayoutParams(-1, -2);
+        doneParams.topMargin = dp(CALORIE_DIALOG_GAP_DP);
+        panel.addView(done, doneParams);
+        dialog.setOnDismissListener(d -> panel.close());
+        dialog.show();
+        PaperComponents.styleDialog(dialog, host.night());
+        return dialog;
+    }
+
+    /** No draft target is written before explicit Save. */
+    private final class CaloriePanel extends LinearLayout {
         final String date;
-        final TextView energy,goalEntry;
-        final LinearLayout editor;
+        final TextView energy, assessment, goalEntry, done;
+        final LinearLayout summary, editor;
         final EditText goalInput;
-        SummaryScroll scroll;
-        boolean editorOpen,closed;
+        boolean editorOpen, closed;
         int editGeneration;
-        SummaryPanel(String date){
-        super(a);this.date=date;
-        JSONObject day=host.days().optJSONObject(date), n=NutritionStore.totals(day);
-        // The dialog is already a paper surface; a second outlined card adds no hierarchy.
-        LinearLayout box=this;box.setOrientation(LinearLayout.VERTICAL);
-        box.setTag("day_nutrition_summary");box.setPadding(dp(24),dp(8),dp(24),dp(4));setFocusableInTouchMode(true);
-        box.addView(text("今天，好好吃饭",13,false));
-        int calories=displayCalories(day), target=host.profile().optInt("dailyCalorieGoal");
-        energy=text(calories+(target>0 ? " / "+target : "")+" kcal",30,true);energy.setTag("day_nutrition_energy");
-        energy.setPadding(0,dp(8),0,dp(8));box.addView(energy);
-        boolean manual=day!=null && day.optBoolean("manualCaloriesOverride");
-        String label=manual?"手动热量优先 · 其他营养素为 AI 估算":n.optInt("count")>0?"AI 估算 · 点食物可修改份量与营养":day!=null && day.optInt("calories")>0?"旧版 AI 热量 · 暂无营养素数据":"从一张餐图开始，留下今天的美味";
-        box.addView(text(label,12,false));
-        if(manual && n.optInt("count")>0){
-            TextView use=text("改用食物识别热量  ›",13,true);use.setMinHeight(dp(48));
-            use.setOnClickListener(v->{try{day.remove("manualCaloriesOverride");day.remove("manualCaloriesTotal");day.remove("manualCaloriesByMeal");for(String key:NutritionStore.MEALS){JSONObject meal=day.optJSONObject(key);if(meal!=null)meal.remove("manualCalories");}host.saveDays();host.refresh();}catch(Exception ignored){}});box.addView(use);
+
+        CaloriePanel(String date) {
+            super(a);
+            this.date = date;
+            setOrientation(LinearLayout.VERTICAL);
+            setTag("day_nutrition_summary");
+            setPadding(dp(24), dp(20), dp(24), dp(4));
+            setFocusableInTouchMode(true);
+
+            summary = new LinearLayout(a);
+            summary.setOrientation(VERTICAL);
+            addView(summary, new LayoutParams(-1, -2));
+            TextView title = text(isToday(date) ? "今日热量" : "当日热量", 20, true);
+            title.setTag("day_calorie_title");
+            if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+            summary.addView(title, new LayoutParams(-1, -2));
+
+            energy = text("", 30, true);
+            energy.setTag("day_nutrition_energy");
+            LayoutParams energyParams = new LayoutParams(-1, -2);
+            energyParams.topMargin = dp(CALORIE_DIALOG_GAP_DP);
+            summary.addView(energy, energyParams);
+
+            assessment = text("", 12, false);
+            assessment.setTag("day_calorie_assessment");
+            assessment.setTextColor(UiTokens.secondary(host.night()));
+            summary.addView(assessment, new LayoutParams(-1, -2));
+
+            done = text("完成", 15, false);
+            goalEntry = text("", 13, false);
+            goalEntry.setTag("day_nutrition_goal");
+            goalEntry.setMinHeight(dp(48));
+            goalEntry.setGravity(Gravity.BOTTOM);
+            goalEntry.setOnClickListener(v -> setEditorOpen(!editorOpen));
+            addView(goalEntry, new LayoutParams(-1, -2));
+            refreshGoalDisplay();
+
+            editor = new LinearLayout(a);
+            editor.setOrientation(LinearLayout.VERTICAL);
+            editor.setTag("daily_calorie_goal_body");
+            editor.setPadding(0, dp(8), 0, dp(14));
+            editor.setVisibility(View.GONE);
+            TextView hint = text("填写你自己的目标，留空可关闭。", 12, false);
+            hint.setTextColor(UiTokens.secondary(host.night()));
+            editor.addView(hint);
+            goalInput = goalInput();
+            editor.addView(goalInput, new LayoutParams(-1, -2));
+            goalInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+            goalInput.setOnEditorActionListener((view, action, event) -> {
+                if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+                saveGoal();
+                return true;
+            });
+
+            LinearLayout actions = new LinearLayout(a);
+            actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            TextView cancel = text("取消", 14, false);
+            cancel.setTag("daily_calorie_goal_cancel");
+            cancel.setGravity(Gravity.CENTER);
+            cancel.setMinHeight(dp(48));
+            cancel.setOnClickListener(v -> setEditorOpen(false));
+            TextView save = PaperComponents.button(a, "保存", host.night(), v -> saveGoal());
+            save.setTag("daily_calorie_goal_save");
+            LayoutParams cancelParams = new LayoutParams(0, -2, 1);
+            cancelParams.setMarginEnd(dp(8));
+            actions.addView(cancel, cancelParams);
+            actions.addView(save, new LayoutParams(0, -2, 1));
+            LayoutParams actionsParams = new LayoutParams(-1, -2);
+            actionsParams.topMargin = dp(6);
+            editor.addView(actions, actionsParams);
+            addView(editor, new LayoutParams(-1, -2));
         }
-        LinearLayout macros=new LinearLayout(a);macros.setPadding(0,dp(14),0,dp(8));
-        String[] keys={"carbsG","proteinG","fatG"}, names={"碳水","蛋白质","脂肪"};
-        for(int i=0;i<3;i++){
-            LinearLayout column=new LinearLayout(a);column.setOrientation(LinearLayout.VERTICAL);
-            TextView name=text(names[i],12,false);name.setTextColor(UiTokens.secondary(host.night()));column.addView(name);
-            TextView value=text(n.optInt("count")>0?format(n.optDouble(keys[i]))+" g":"—",16,true);
-            value.setPadding(0,dp(6),0,dp(4));column.addView(value);
-            macros.addView(column,new LinearLayout.LayoutParams(0,-2,1));
-        }box.addView(macros);
-        goalEntry=text(target>0?"调整每日目标  ›":"设置每日热量目标  ›",13,false);
-        goalEntry.setTag("day_nutrition_goal");goalEntry.setMinHeight(dp(48));goalEntry.setGravity(Gravity.CENTER_VERTICAL);
-        goalEntry.setOnClickListener(v->setEditorOpen(!editorOpen));box.addView(goalEntry);
-        editor=new LinearLayout(a);editor.setOrientation(LinearLayout.VERTICAL);editor.setTag("daily_calorie_goal_body");editor.setPadding(0,dp(2),0,0);editor.setVisibility(View.GONE);
-        TextView hint=text("填写你自己的目标，留空可关闭。",12,false);hint.setTextColor(UiTokens.secondary(host.night()));editor.addView(hint);
-        goalInput=goalInput();editor.addView(goalInput,new LinearLayout.LayoutParams(-1,-2));
-        goalInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
-        goalInput.setOnEditorActionListener((view,action,event)->{if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){saveGoal();return true;}return false;});
-        LinearLayout actions=new LinearLayout(a);actions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-        TextView cancel=text("取消",14,false);cancel.setTag("daily_calorie_goal_cancel");cancel.setGravity(Gravity.CENTER);cancel.setMinHeight(dp(48));cancel.setOnClickListener(v->setEditorOpen(false));
-        TextView save=PaperComponents.button(a,"保存",host.night(),v->saveGoal());save.setTag("daily_calorie_goal_save");
-        LinearLayout.LayoutParams cancelLp=new LinearLayout.LayoutParams(0,-2,1);cancelLp.rightMargin=dp(8);actions.addView(cancel,cancelLp);actions.addView(save,new LinearLayout.LayoutParams(0,-2,1));
-        LinearLayout.LayoutParams actionsLp=new LinearLayout.LayoutParams(-1,-2);actionsLp.topMargin=dp(6);editor.addView(actions,actionsLp);box.addView(editor,new LinearLayout.LayoutParams(-1,-2));
+
+        boolean fitGoalEditor(int available) {
+            // ScrollView measures its child without a height limit. A tall keyboard can
+            // otherwise leave only the focused field visible and cover both actions.
+            int fullHeight = dp(24) + summary.getMeasuredHeight() + goalEntry.getMeasuredHeight()
+                    + editor.getMeasuredHeight();
+            boolean compact = editorOpen && fullHeight > available;
+            if (compact == (summary.getVisibility() == GONE)) return false;
+            summary.setVisibility(compact ? GONE : VISIBLE);
+            setPadding(dp(24), dp(compact ? 6 : 20), dp(24), dp(4));
+            goalEntry.setGravity(compact ? Gravity.CENTER_VERTICAL : Gravity.BOTTOM);
+            if (editorOpen) goalEntry.setText(compact ? "每日热量目标  ⌃" : "收起目标设置  ⌃");
+            return true;
         }
+
         void setEditorOpen(boolean open){
             if(closed||editorOpen==open)return;
             if(android.animation.ValueAnimator.areAnimatorsEnabled()&&isLaidOut()){
                 android.transition.ChangeBounds change=new android.transition.ChangeBounds();change.setDuration(220);change.setInterpolator(UiTokens.motionEaseOut());android.transition.TransitionManager.beginDelayedTransition(this,change);
             }
             editorOpen=open;int generation=++editGeneration;
+            done.setVisibility(open ? GONE : VISIBLE);
             if(open){
                 int target=host.profile().optInt("dailyCalorieGoal");goalInput.setText(target>0?Integer.toString(target):"");goalInput.setError(null);editor.setVisibility(View.VISIBLE);goalEntry.setText("收起目标设置  ⌃");goalInput.requestFocus();goalInput.setSelection(goalInput.length());
                 goalInput.post(()->{
@@ -335,10 +498,29 @@ public final class FoodUi {
             if(!host.saveDailyGoal(value)){goalInput.setError("目标保存失败，请重试");return;}
             setEditorOpen(false);
         }
-        void refreshGoalDisplay(){
-            int target=host.profile().optInt("dailyCalorieGoal"),calories=displayCalories(host.days().optJSONObject(date));
-            energy.setText(calories+(target>0?" / "+target:"")+" kcal");goalEntry.setText(target>0?"调整每日目标  ›":"设置每日热量目标  ›");
+        void refreshGoalDisplay() {
+            TodayCalories state = TodayCalories.from(host.days().optJSONObject(date),
+                    host.profile().optInt("dailyCalorieGoal"));
+            energy.setText(state.comparison());
+            String spoken = state.pending ? "热量待补充" : state.calories + " 千卡";
+            if (state.goal > 0) spoken += "，目标 " + state.goal + " 千卡";
+            energy.setContentDescription(spoken);
+            assessment.setText(assess(state));
+            goalEntry.setText(state.goal > 0 ? "调整每日目标  ›" : "设置每日热量目标  ›");
         }
+
+        private String assess(TodayCalories state) {
+            if (state.pending) return "这天的热量还有待补充。";
+            if (state.goal == 0) return "当前未设置每日热量目标。";
+            if (state.calories > state.goal) return "已比目标多 " + (state.calories - state.goal) + " 千卡。";
+            if (state.reached()) return "已达到设定的热量目标～";
+            if (state.calories == 0) return "还没有记录热量，等你记下第一餐～";
+            int percent = Math.round(state.progress() * 100);
+            if (percent == 0) return "已记录热量还不到目标的 1%。";
+            if (percent == 100) return "距离目标还差 " + (state.goal - state.calories) + " 千卡。";
+            return "已记录热量约占目标的 " + percent + "%。";
+        }
+
         void hideInput(){
             boolean ownsKeyboard=goalInput.hasFocus()&&goalInput.hasWindowFocus();android.os.IBinder token=goalInput.getWindowToken();goalInput.clearFocus();requestFocus();
             if(ownsKeyboard&&token!=null){android.view.inputmethod.InputMethodManager ime=(android.view.inputmethod.InputMethodManager)a.getSystemService(Context.INPUT_METHOD_SERVICE);if(ime!=null)ime.hideSoftInputFromWindow(token,0);}
@@ -348,16 +530,24 @@ public final class FoodUi {
     }
     /** Content shrinks to its actual height, but stays scrollable above a real IME. */
     private final class SummaryScroll extends ScrollView {
+        private final Rect visibleArea = new Rect();
+
         SummaryScroll(){super(a);setFillViewport(false);setOverScrollMode(View.OVER_SCROLL_NEVER);}
+
         @Override protected void onMeasure(int widthSpec,int heightSpec){
-            // AlertDialog has already removed its title and the IME from this
-            // bound. Subtracting another fixed allowance can strand actions
-            // below an unnecessarily tiny viewport on short, large-font screens.
-            int limit=MeasureSpec.getSize(heightSpec);
-            if(MeasureSpec.getMode(heightSpec)==MeasureSpec.UNSPECIFIED){
-                Rect visible=new Rect();a.getWindow().getDecorView().getWindowVisibleDisplayFrame(visible);limit=visible.height()>0?visible.height():getResources().getDisplayMetrics().heightPixels;
+            int limit = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
+                    ? getResources().getDisplayMetrics().heightPixels : MeasureSpec.getSize(heightSpec);
+            View panel = getChildAt(0);
+            // The IME may resize the window before the dialog receives a smaller measure spec.
+            if (isAttachedToWindow() && panel instanceof CaloriePanel && ((CaloriePanel) panel).editorOpen) {
+                getWindowVisibleDisplayFrame(visibleArea);
+                if (visibleArea.height() > 0) limit = Math.min(limit, visibleArea.height());
             }
-            super.onMeasure(widthSpec,MeasureSpec.makeMeasureSpec(limit,MeasureSpec.AT_MOST));
+            int bounded = MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST);
+            super.onMeasure(widthSpec, bounded);
+            if (panel instanceof CaloriePanel && ((CaloriePanel) panel).fitGoalEditor(limit)) {
+                super.onMeasure(widthSpec, bounded);
+            }
         }
     }
     public static int displayCalories(JSONObject day){
@@ -379,7 +569,8 @@ public final class FoodUi {
         for(int i=0;i<items.length();i++){
             final JSONObject item=items.optJSONObject(i);if(item==null)continue;
             LinearLayout card=PaperComponents.card(a,host.night());
-            String cutout=item.optString("cutoutFile"),file=cutout.isEmpty()?item.optString("sourcePhoto"):cutout;
+            JSONObject cover=FoodPhotos.cover(item);
+            String cutout=cover.optString("cutoutFile"),file=cutout.isEmpty()?cover.optString("sourcePhoto"):cutout;
             Bitmap bitmap=thumbnail(new File(a.getFilesDir(),file));
             if(bitmap!=null&&!cutout.isEmpty()){
                 Bitmap original=bitmap;
@@ -388,7 +579,7 @@ public final class FoodUi {
                 if(bitmap!=original)original.recycle();
             }
             if(bitmap!=null){
-                Bitmap rotated=FoodStickerRenderer.rotateDisplay(bitmap,NutritionStore.displayRotation(item));
+                Bitmap rotated=FoodStickerRenderer.rotateDisplay(bitmap,NutritionStore.displayRotation(cover));
                 if(rotated!=bitmap)bitmap.recycle();bitmap=rotated;
                 final Bitmap displayed=bitmap;
                 ImageView image=new ImageView(a);image.setImageBitmap(displayed);image.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -398,7 +589,7 @@ public final class FoodUi {
                     public void onViewDetachedFromWindow(View view){image.setImageDrawable(null);displayed.recycle();}
                 });
                 card.addView(image,new LinearLayout.LayoutParams(-1,dp(152)));
-                image.setOnClickListener(v->host.preview(date,meal,item.optString("sourcePhoto")));
+                image.setOnClickListener(v->host.preview(date,meal,file));
             }
             boolean ready="completed".equals(item.optString("status"));
             card.addView(text(item.optString("dishName").isEmpty()?"食物贴纸":item.optString("dishName"),18,true));
@@ -422,26 +613,104 @@ public final class FoodUi {
         }
     }
     private void actions(String date,String meal,JSONObject item){
+        String removal=FoodArrangement.merged(item)?"解除合并":"删除这份食物";
         builder().setTitle(item.optString("dishName","食物记录"))
-            .setItems(new String[]{"重新抠图","识别信息","手动修整贴纸","查看估算依据"},(d,which)->{
+            .setItems(new String[]{"为这份食物添照片","管理照片","识别信息","重新抠图","手动修整贴纸","查看估算依据",removal},(d,which)->{
                 if(which==0){
-                    reprocess(date,meal,item,true);
+                    host.addAngles(date,meal,item.optString("id"));
                 }else if(which==1){
-                    AlertDialog confirm=builder().setTitle("重新识别营养？")
-                        .setMessage("将使用原图和你已修正的菜名重新估算营养，不重新抠图。仅在识别已授权时发送至你配置的 API，可能产生费用；新结果通过校验前保留原数据。")
-                        .setNegativeButton("取消",null).setPositiveButton("重新识别",(dialog,w)->reprocess(date,meal,item,false)).create();
-                    confirm.show();PaperComponents.styleDialog(confirm,host.night());
+                    chooseAngle(date,item,false);
                 }else if(which==2){
+                    chooseAngle(date,item,true);
+                }else if(which==3){
+                    reprocess(date,meal,item,true);
+                }else if(which==4){
                     String f=item.optString("cutoutFile");
                     final String output=f.isEmpty()?"food_cutout_manual_"+item.optString("id")+".png":f;
-                    CutoutEditor.show(a,new File(a.getFilesDir(),item.optString("sourcePhoto")),new File(a.getFilesDir(),output),item.optJSONArray("cutoutRect"),host.night(),bounds->{
+                    CutoutEditor.show(a,new File(a.getFilesDir(),item.optString("sourcePhoto")),new File(a.getFilesDir(),output),item.optJSONArray("cutoutRect"),host.night(),
+                            ()->FoodAnalysisJobService.cutoutEditCurrent(a,date,meal,item.optString("sourcePhoto"),item),bounds->{
                         if(!FoodAnalysisJobService.saveCutout(a,date,meal,item.optString("sourcePhoto"),output,bounds,item.optString("id")))message("记录已变更，贴纸未写入；请重新打开后编辑");
                         host.reload();host.refresh();
                     });
-                }else if(which==3){
+                }else if(which==5){
                     builder().setTitle("AI 估算依据").setMessage(FoodRecordText.estimateNotes(item)).setPositiveButton("知道了",null).show();
+                }else{
+                    confirmRemove(date,item,"");
                 }
             }).show();
+    }
+
+    private void chooseAngle(String date, JSONObject snapshot, boolean forEstimate){
+        String id=snapshot.optString("id");
+        host.reload();
+        String meal=FoodPhotos.mealFor(host.days(),date,id);
+        JSONObject item=NutritionStore.find(NutritionStore.meal(host.days(),date,meal),id);
+        List<JSONObject> photos=FoodPhotos.all(item);
+        if(photos.isEmpty()){message("这份食物暂时没有照片");return;}
+        JSONObject cover=FoodPhotos.cover(item);
+        String[] names=new String[photos.size()];
+        for(int i=0;i<photos.size();i++) names[i]="第 "+(i+1)+" 张"+(photos.get(i)==cover?" · 封面":"");
+        builder().setTitle(forEstimate?"选择估算参考照片":"管理照片").setItems(names,(d,which)->{
+            JSONObject angle=photos.get(which);
+            if(forEstimate)confirmEstimate(date,meal,item,angle);
+            else manageAngle(date,meal,item,angle,names[which]);
+        }).setNegativeButton("取消",null).show();
+    }
+
+    private void manageAngle(String date,String meal,JSONObject item,JSONObject angle,String title){
+        String source=angle.optString("sourcePhoto"), id=item.optString("id");
+        String address=NutritionStore.safeName(source)?source:angle.optString("cutoutFile");
+        List<String> actions=new ArrayList<>();
+        List<Runnable> handlers=new ArrayList<>();
+        actions.add("放大查看");handlers.add(()->host.preview(date,meal,address));
+        if(angle!=FoodPhotos.cover(item)){
+            actions.add("设为封面");
+            handlers.add(()->photoChange(FoodPhotoTransactions.setCover(a,date,id,address),"已设为封面"));
+        }
+        actions.add("向左旋转");
+        handlers.add(()->photoChange(NutritionStore.rotateDisplayLeft(a,date,meal,id,address),"照片已旋转"));
+        actions.add("用这张照片重新估算");
+        handlers.add(()->confirmEstimate(date,meal,item,angle));
+        if(FoodPhotos.all(item).size()>1&&(!FoodArrangement.merged(item)||FoodArrangement.canRemoveAngle(item,angle))){
+            actions.add("从这份食物移除");
+            handlers.add(()->confirmRemove(date,item,address));
+        }
+        builder().setTitle(title).setItems(actions.toArray(new String[0]),(d,which)->handlers.get(which).run())
+                .setNegativeButton("返回",(d,w)->chooseAngle(date,item,false)).show();
+    }
+
+    private void confirmEstimate(String date,String meal,JSONObject item,JSONObject angle){
+        String source=angle.optString("sourcePhoto");
+        if(!NutritionStore.safeName(source)||!new File(a.getFilesDir(),source).isFile()){message("参考原图暂不可用");return;}
+        builder().setTitle("重新估算这份食物？")
+                .setMessage("将使用这张原图和已修正的菜名估算营养。已授权的视觉 API 可能产生费用。核对并应用后，才会更新记录。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("开始估算",(d,w)->host.estimateAngle(date,meal,item.optString("id"),source)).show();
+    }
+
+    private void confirmRemove(String date,JSONObject item,String angle){
+        if(angle.isEmpty()&&FoodArrangement.merged(item)){confirmSplit(date,item);return;}
+        builder().setTitle(angle.isEmpty()?"删除这份食物？":"移除这张照片？")
+                .setMessage(angle.isEmpty()?"这份食物和所有照片将一起移入回收站。":"这张照片将移入回收站，食物和热量继续保留。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("移入回收站",(d,w)->photoChange(FoodPhotoTransactions.recycle(a,date,item.optString("id"),angle),"已移入回收站"))
+                .show();
+    }
+
+    void confirmSplit(String date,JSONObject item){
+        JSONArray origins=item.optJSONArray(FoodArrangement.ORIGINS);
+        boolean legacy=origins==null||origins.length()==0;
+        String description=legacy?"会分开照片，旧版合并时未保留的热量会留空。":"会拆回各份食物，恢复原来的份量和热量。";
+        builder().setTitle("解除合并？").setMessage(description)
+                .setNegativeButton("取消",null)
+                .setPositiveButton("解除合并",(d,w)->photoChange(
+                        FoodPhotoTransactions.split(a,date,item.optString("id")),"已解除合并"))
+                .show();
+    }
+
+    private void photoChange(boolean changed,String success){
+        if(!changed){message("记录已变更或保存失败，请重新打开后重试");return;}
+        host.reload();host.mealAssignmentChanged();host.refresh();message(success);
     }
     private void reprocess(String date,String meal,JSONObject item,boolean cutoutOnly){
         String source=item.optString("sourcePhoto");
@@ -515,10 +784,11 @@ public final class FoodUi {
     public void weekly(String endDate){
         a.startActivity(new Intent(a,FoodWeeklyActivity.class).putExtra("date",endDate));
     }
+    void thisWeek(){
+        a.startActivity(new Intent(a, FoodWeeklyActivity.class).putExtra(FoodWeeklyActivity.CALENDAR_WEEK, true));
+    }
     static Bitmap thumbnail(File file){
-        BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeFile(file.getAbsolutePath(),bounds);
-        BitmapFactory.Options opts=new BitmapFactory.Options();opts.inSampleSize=1;while(Math.max(bounds.outWidth,bounds.outHeight)/opts.inSampleSize>512)opts.inSampleSize*=2;
-        return BitmapFactory.decodeFile(file.getAbsolutePath(),opts);
+        return FoodImageIO.decode(file,768);
     }
     static String format(double n){return n==Math.rint(n)?""+(long)n:String.format(Locale.CHINA,"%.1f",n);}
 }

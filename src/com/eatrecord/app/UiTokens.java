@@ -49,12 +49,19 @@ public final class UiTokens {
     public static android.animation.TimeInterpolator motionEaseOut() { return new android.view.animation.PathInterpolator(.23f,1f,.32f,1f); }
     public static android.animation.TimeInterpolator motionEasePage() { return new android.view.animation.PathInterpolator(.25f,.1f,.25f,1f); }
     public static android.animation.TimeInterpolator motionEaseSoft() { return new android.view.animation.PathInterpolator(.32f,.72f,0f,1f); }
-    public static int paper(boolean night) { return night?palette(0xff1e1b19,0xff17221c,0xff281b1d,0xff17212b,0xff1d2026):palette(0xfffaf7f0,0xffeff6ee,0xfffff1ee,0xffedf5fb,0xfff0f1f4); }
-    public static int card(boolean night) { return night?palette(0xff2b2622,0xff25362b,0xff3a272b,0xff253544,0xff2c3038):palette(0xfffffdf7,0xfff8fff6,0xfffffaf7,0xfff7fcff,0xfffafbfc); }
-    public static int ink(boolean night) { return night?palette(0xfff0e4d1,0xffe2efdf,0xffffe6df,0xffe2eef9,0xffe8eaf0):palette(0xff573f2f,0xff304f3a,0xff673b3b,0xff304e67,0xff404653); }
-    public static int secondary(boolean night) { return night?palette(0xffbaa993,0xffacc5ad,0xffd2aba7,0xffa9c0d5,0xffb5bbc8):palette(0xff85705b,0xff6c8570,0xffa07872,0xff6c849a,0xff7c8290); }
-    public static int line(boolean night) { return night?palette(0xff4d4238,0xff415b47,0xff644349,0xff40586c,0xff4b525f):palette(0xffe7ddcd,0xffccdfc9,0xffecd0c9,0xffcbdfea,0xffd7dce5); }
+    public static int paper(boolean night) { return night?palette(0xff201f17,0xff17221c,0xff281b1d,0xff17212b,0xff1d2026):palette(0xfffcf9eb,0xffeff6ee,0xfffff1ee,0xffedf5fb,0xfff0f1f4); }
+    public static int card(boolean night) { return night?palette(0xff2b2a1e,0xff25362b,0xff3a272b,0xff253544,0xff2c3038):palette(0xfffffef6,0xfff8fff6,0xfffffaf7,0xfff7fcff,0xfffafbfc); }
+    public static int ink(boolean night) { return night?palette(0xfff6eed4,0xffe2efdf,0xffffe6df,0xffe2eef9,0xffe8eaf0):palette(0xff383626,0xff304f3a,0xff673b3b,0xff304e67,0xff404653); }
+    public static int secondary(boolean night) { return night?palette(0xffc1b79b,0xffacc5ad,0xffd2aba7,0xffa9c0d5,0xffb5bbc8):palette(0xff686452,0xff6c8570,0xffa07872,0xff6c849a,0xff7c8290); }
+    public static int line(boolean night) { return night?palette(0xff4a4532,0xff415b47,0xff644349,0xff40586c,0xff4b525f):palette(0xffe9e2c5,0xffccdfc9,0xffecd0c9,0xffcbdfea,0xffd7dce5); }
     public static int yellow() { return Color.rgb(232,181,55); }
+    public static int softSurface(boolean night) {
+        return night ? palette(0xff33301e,0xff47594c,0xff5d494b,0xff465766,0xff3f485a)
+                : palette(0xffffefb2,0xffe0f6e4,0xffffe2de,0xffdbf0ff,0xffdce1ec);
+    }
     public static int navLensTint(){return palette(yellow(),0xff69b887,0xffec9286,0xff7ab4e4,0xff9baacb);}
-    public static int action(boolean night) { return night?palette(0xffefdfc3,0xffbddbbf,0xfff1c1b7,0xffbcdcf1,0xffd3d9e6):palette(0xff2b231d,0xff345f40,0xff85483f,0xff345f80,0xff485368); }
+    public static int bottomBarAccent(boolean night, int accent) {
+        return palette(night ? 0xffb49644 : 0xfff2ca4d, accent, accent, accent, accent);
+    }
+    public static int action(boolean night) { return night?palette(0xfff5dda0,0xffbddbbf,0xfff1c1b7,0xffbcdcf1,0xffd3d9e6):palette(0xff36331e,0xff345f40,0xff85483f,0xff345f80,0xff485368); }
 }

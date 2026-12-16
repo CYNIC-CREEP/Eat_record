@@ -23,15 +23,15 @@ public final class SettingsTransitionMathTest {
             near(SettingsTransitionMath.incomingX(1080,p,true,false),-SettingsTransitionMath.incomingX(1080,p,true,true),.0001f,"RTL mirrors push");
             near(SettingsTransitionMath.outgoingX(1080,p,true,false),SettingsTransitionMath.outgoingX(1080,p,false,true),.0001f,"pop/RTL direction ownership");
         }
-        near(SettingsTransitionMath.incomingX(1000,0,true,false),250,.0001f,"push begins at quarter width");
-        near(SettingsTransitionMath.outgoingX(1000,1,true,false),-250,.0001f,"old page yields quarter width");
-        near(SettingsTransitionMath.incomingX(1000,0,false,false),-250,.0001f,"parent restores from left on pop");
-        near(SettingsTransitionMath.outgoingX(1000,1,false,false),250,.0001f,"child exits right on pop");
+        near(SettingsTransitionMath.incomingX(1000,0,true,false),120,.0001f,"push begins at twelve percent of width");
+        near(SettingsTransitionMath.outgoingX(1000,1,true,false),-120,.0001f,"old page yields twelve percent of width");
+        near(SettingsTransitionMath.incomingX(1000,0,false,false),-120,.0001f,"parent restores from left on pop");
+        near(SettingsTransitionMath.outgoingX(1000,1,false,false),120,.0001f,"child exits right on pop");
         near(SettingsTransitionMath.incomingAlpha(.15f),0,.0001f,"fade-in gate");near(SettingsTransitionMath.incomingAlpha(.55f),1,.0001f,"fade-in complete");
         near(SettingsTransitionMath.outgoingAlpha(.30f),0,.0001f,"old content gone by 30 percent");
         near(SettingsTransitionMath.incomingAlpha(.2f),SettingsTransitionMath.outgoingAlpha(.2f),.005f,"content handoff around .20");
         near(SettingsTransitionMath.ease(Float.NaN),0,.0001f,"nonfinite input guarded");
-        check(SettingsTransitionMath.DURATION_MS==450,"ordinary settings clock 450ms");
+        check(SettingsTransitionMath.DURATION_MS==280,"ordinary settings clock 280ms");
         System.out.println("PASS: "+checks+" settings curve, slide and content-gate checks");
     }
 }

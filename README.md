@@ -30,7 +30,7 @@ beta.34起，新导出与云同步均剥离API配置、云会话和上传授权�
 
 ## 版本
 
-当前正式版本为`0.6.3`（versionCode213），已同步发布至GitHub、原OpenList目录与百度游客目录。新增餐食按本地时间归类，食物详情内可点击餐次字样修正。版本内容与完整下载校验见[更新说明](RELEASE_NOTES_0.6.3.md)及[发布记录](V063_PUBLISH_REPORT.md)。[GitHub下载](https://github.com/CYNIC-CREEP/Eat_record/releases/tag/v0.6.3) · [游客下载](https://pan.freefeng.icu/24.Personal/2_EatRecord/0.6.3)
+当前版本为 **0.6.4**（versionCode 227）。支持同一份食物多图记录、拖动合并与排序、首页热量和营养周报切换。点击餐纸右上角的折角编辑当天记录，点击底栏合上的书本查看足迹。详见[更新说明](RELEASE_NOTES_0.6.4.md)。[GitHub 下载](https://github.com/CYNIC-CREEP/Eat_record/releases/tag/v0.6.4) · [游客下载](https://pan.freefeng.icu/24.Personal/2_EatRecord/0.6.4)
 
 0.6.0在既有功能上调整餐次文字上下居中并保留左右对齐，修复图片加载中切后台、恢复后可能跳图的边界问题。正式包审查与设备验收见V06_RELEASE_REPORT.md；沿用既有签名覆盖升级。
 
@@ -44,7 +44,7 @@ beta.33修复详情返回无变化却重建导致的闪烁，餐次选择使用�
 
 本轮验证状态以CURRENT_TASK.md和V06_RELEASE_REPORT.md为准；beta.35顶栏历史见V06_BETA35_HEADER_REPORT.md，备份／媒体清单见V06_BETA34_OPTIMIZATION_CHECKLIST.md。测试包只用独立设备，普通手机不写测试夹具。
 
-0.6保留餐纸、编辑、周报及旧记录／备份兼容；首次可配置API或稍后，在“我 > 智能助手”管理。新构建需要Python3.11、MNN3.6.0转换器及CMake/NDK；APK含IS-Net、U²-NetP、EdgeTAM两模块共4个抠图模型，双ARM共8库，不含营养VLM／下载权重／参考表。首次导出EdgeTAM的PyTorch/timm只缓存于build/deps，不打包Python/CUDA/ONNX。
+当前版本保留餐纸、编辑、周报及旧记录／备份兼容；首次可配置API或稍后，在“我 > 智能助手”管理。新构建需要Python3.11、MNN3.6.0转换器及CMake/NDK；APK含IS-Net、U²-NetP、EdgeTAM两模块共4个抠图模型，视觉模块双ARM共8库，局部Compose另含2个graphics-path库，当前APK共10个原生库。不含营养VLM／下载权重／参考表。首次导出EdgeTAM的PyTorch/timm只缓存于build/deps，不打包Python/CUDA/ONNX。
 
 beta.8 内置 Camera2 实时取景；拍照/相册进入同一草稿与识别链路。用已有食物蒙版自动产生 EdgeTAM 框提示，改善白盘被删的问题；不确定时保留原抠图。更多菜单移除重复修改入口。验证范围、实际效果与限制见 V06_BETA8_CAMERA_MODEL_REPORT.md；两张原图通过不代表所有图片或真实营养准确率达标。
 

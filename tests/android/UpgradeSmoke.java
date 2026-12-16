@@ -106,6 +106,64 @@ public final class UpgradeSmoke extends Instrumentation {
         return "data: "+new JSONObject().put("model","qa-returned-vision").put("choices",new JSONArray().put(new JSONObject().put("delta",new JSONObject().put("content",delta))))+"\n\n";
     }
     @Override public void onCreate(Bundle arguments){args=arguments;start();}
+    // Two local fixtures in this runner's sandbox, never packaged in a release.
+    private void heldSubjectV13(Context c) throws Exception {
+        java.util.concurrent.atomic.AtomicInteger requests = denyNetworkV22();
+        File dir = new File(c.getExternalFilesDir(null), "qa");
+        StringBuilder models = new StringBuilder();
+        for (String id : new String[]{"tall", "wide"}) {
+            File fixture = new File(dir, "held-b13-" + id + ".jpg");
+            Bitmap source = BitmapFactory.decodeFile(fixture.getPath());
+            if (source == null) throw new IOException("Missing fixture " + id);
+            try {
+                boolean tall = id.equals("tall");
+                float[][] food = tall ? new float[][]{{.34f,.48f},{.39f,.35f},{.23f,.58f},{.48f,.60f}}
+                        : new float[][]{{.49f,.27f},{.54f,.19f},{.39f,.44f},{.6f,.44f}};
+                float[][] hands = tall ? new float[][]{{.07f,.5f},{.22f,.32f},{.68f,.48f},{.29f,.77f},{.45f,.75f}}
+                        : new float[][]{{.20f,.38f},{.78f,.38f},{.32f,.67f},{.53f,.78f},{.65f,.8f},{.76f,.58f}};
+                for (boolean small : new boolean[]{false,true}) {
+                    Bitmap sticker;
+                    if (small) {
+                        java.lang.reflect.Method infer = FoodCutoutEngine.class.getDeclaredMethod("infer", Context.class, Bitmap.class, boolean.class);
+                        infer.setAccessible(true);
+                        sticker = (Bitmap) infer.invoke(null, c, source, true);
+                    } else {
+                        sticker = FoodCutoutEngine.create(c, source);
+                    }
+                    Rect bounds = FoodCutoutEngine.lastBounds();
+                    String name = id + (small ? "-small" : "-after");
+                    models.append(name).append(" ").append(FoodCutoutEngine.lastModel()).append(" ");
+                    try {
+                        float scale = Math.min(1, 1024f / Math.max(source.getWidth(), source.getHeight()));
+                        int w = Math.round(source.getWidth()*scale), h = Math.round(source.getHeight()*scale);
+                        Bitmap preview = Bitmap.createBitmap(sticker.getWidth(), sticker.getHeight(), Bitmap.Config.ARGB_8888);
+                        Canvas canvas = new Canvas(preview);
+                        canvas.drawColor(Color.rgb(232,239,242));
+                        canvas.drawBitmap(sticker, 0, 0, null);
+                        try (OutputStream out = new FileOutputStream(new File(dir, name+".png"))) {
+                            preview.compress(Bitmap.CompressFormat.PNG, 100, out);
+                        } finally { preview.recycle(); }
+                        for (int x : new int[]{0, sticker.getWidth()-1})
+                            for (int y : new int[]{0, sticker.getHeight()-1})
+                                if (Color.alpha(sticker.getPixel(x, y)) != 0) throw new Exception("Opaque sticker corner " + name);
+                        for (float[][] points : new float[][][]{food, hands}) for (float[] p : points) {
+                            int x = Math.round((p[0]*w - bounds.left)*sticker.getWidth()/bounds.width());
+                            int y = Math.round((p[1]*h - bounds.top)*sticker.getHeight()/bounds.height());
+                            int a = x < 0 || y < 0 || x >= sticker.getWidth() || y >= sticker.getHeight() ?
+                                    0 : Color.alpha(sticker.getPixel(x,y));
+                            if (a != (points == food ? 255 : 0))
+                                throw new Exception("Unexpected alpha " + a + " " + name + " at " + Arrays.toString(p) + " " + models);
+                        }
+                    } finally { sticker.recycle(); }
+                }
+            } finally { source.recycle(); }
+        }
+        if (requests.get() != 0) throw new Exception("Local cutout attempted network");
+        Bundle result = new Bundle();
+        result.putString("stream","PASS 38 foreground/background checks and 16 transparent corners on Android, HTTP(S)=0. " + models + "\n");
+        finish(Activity.RESULT_OK,result);
+    }
+
     private void cutoutQuality(Context c)throws Exception {
         File dir=new File(c.getExternalFilesDir(null),"qa");dir.mkdirs();
         for(String name:new String[]{"noodles","blue"}) {
@@ -780,10 +838,9 @@ public final class UpgradeSmoke extends Instrumentation {
         runOnMainSync(()->{try{invoke(screen,"showTab",new Class[]{int.class,boolean.class},1,false);}catch(Exception e){throw new RuntimeException(e);}});
         screenshot(name+"-footprints");
         runOnMainSync(()->{try{
-            View report=screen.getWindow().getDecorView().findViewWithTag("v2_week_report");
-            android.view.ViewGroup parent=(android.view.ViewGroup)report.getParent();
-            View next=parent.getChildAt(parent.indexOfChild(report)+1);
-            if(next.getTop()-report.getBottom()<PaperComponents.dp(c,20))throw new Exception("Weekly entry touches notebooks");
+            View shelf=((RootPagePager)field(screen,"rootPager")).page(1);
+            if(shelf.findViewWithTag("footprints_title")==null||visibleText(shelf).contains("这一周的味道"))
+                throw new Exception("Weekly entry is still on the shelf");
         }catch(Throwable e){failure[0]=e;}});
         if(failure[0]!=null)throw new Exception("footprints layout",failure[0]);
         Bundle result=new Bundle();result.putString("stream","PASS: one merged daily paper, meal-prefixed labels, no nested meal cards/inline editors/macros/actions, no repeated source/cutout entries, legacy text/photo retention, day JSON render purity, bottom control safe area, detail access, weekly separation and fixed progressive header; QA nutrition is fixture data, not model accuracy\n");
@@ -1376,13 +1433,13 @@ public final class UpgradeSmoke extends Instrumentation {
         if(node("当天营养与热量目标")==null)throw new Exception("Right-aligned More no longer opens day menu");
         sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);waitForIdleSync();
         final FoodUi[] foodUi={null};final AlertDialog[] summary={null},goal={null};
-        uiAssert(()->{foodUi[0]=(FoodUi)invoke(screen,"foodUi",new Class[]{});summary[0]=foodUi[0].dayNutrition(date);});
+        uiAssert(()->{foodUi[0]=(FoodUi)invoke(screen,"foodUi",new Class[]{});summary[0]=foodUi[0].dayCalories(date);});
         waitForIdleSync();
         uiAssert(()->{
             View decor=summary[0].getWindow().getDecorView(),body=decor.findViewWithTag("day_nutrition_summary"),entry=decor.findViewWithTag("day_nutrition_goal");
             if(body==null||body.getBackground()!=null||body.getPaddingLeft()!=PaperComponents.dp(c,24)||body.getPaddingRight()!=body.getPaddingLeft())throw new Exception("Nutrition summary still has nested card or lost side space");
             if(entry==null||!entry.isClickable()||entry.getHeight()<PaperComponents.dp(c,48))throw new Exception("Goal entry inaccessible");
-            if(!visibleText(body).contains("1990 kcal"))throw new Exception("Nutrition summary lost manual calorie priority");
+            if(!"1990".contentEquals(todayTextV7(body,"day_nutrition_energy")))throw new Exception("Calorie dialog lost manual calorie priority");
         });screenshot(name+"-nutrition-unframed");
         // Exercise the visible entry and cancel route before inspecting a second instance directly.
         click("设置每日热量目标  ›");if(descriptionNode("每日热量目标，千卡，留空关闭")==null)throw new Exception("Visible goal entry no longer opens editor");
@@ -1616,7 +1673,7 @@ public final class UpgradeSmoke extends Instrumentation {
         // More is now exclusively meal management, not duplicate nutrition/book links.
         uiAssert(()->screen.getWindow().getDecorView().findViewWithTag("today_more").performClick());
         waitForIdleSync();Thread.sleep(100);
-        if(node("当天营养与热量目标")!=null||node("查看这一天的本子")!=null||node("编辑早餐记录")==null||node("编辑午餐记录")==null||node("编辑晚餐记录")==null)throw new Exception("Day menu has duplicate shortcuts or lost meal editing");
+        if(node("当天营养与热量目标")!=null||node("查看这一天的本子")!=null||descriptionNode("编辑早餐记录")==null||descriptionNode("编辑午餐记录")==null||descriptionNode("编辑晚餐记录")==null)throw new Exception("Day menu has duplicate shortcuts or lost meal editing");
         screenshot(name+"-meal-only-menu");sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);waitForIdleSync();
         final AlertDialog[] mealDialog={null};uiAssert(()->mealDialog[0]=(AlertDialog)invoke(screen,"showMealRecordEditor",new Class[]{String.class,String.class},date,"breakfast"));waitForIdleSync();
         uiAssert(()->{
@@ -1868,7 +1925,7 @@ public final class UpgradeSmoke extends Instrumentation {
         settingsDialogsV15(screen,c,prefs,before,"beta15-ime");
         final AlertDialog[] dialog={null};
         settingsRoot(screen);uiAssert(()->{assertSettingPresence(screen.getWindow().getDecorView(),"旧版入口",false);assertSettingPresence(screen.getWindow().getDecorView(),"新版入口",false);});
-        uiAssert(()->dialog[0]=((FoodUi)invoke(screen,"foodUi",new Class[]{})).dayNutrition(date));waitForIdleSync();
+        uiAssert(()->dialog[0]=((FoodUi)invoke(screen,"foodUi",new Class[]{})).dayCalories(date));waitForIdleSync();
         uiAssert(()->dialogWidthV15(c,dialog[0].getWindow().getDecorView()));screenshot("beta15-day-nutrition-gutters");
         uiAssert(()->{dialog[0].dismiss();assertRenderPure(screen,prefs,before);});
         Bundle result=new Bundle();result.putString("stream","PASS: themed dialog gutters/font/menu recycling, reminder with requested system IME and invalid/save/cancel, legacy-switch cancellation and daily nutrition shared width, unchanged diary\n");finish(Activity.RESULT_OK,result);
@@ -2116,7 +2173,7 @@ public final class UpgradeSmoke extends Instrumentation {
         uiAssert(()->{opaqueFrameV19(screen);invoke(screen,"closeInterfaceLayoutPage",new Class[]{});});
         for(int i=0;i<10;i++){Thread.sleep(25);uiAssert(()->opaqueFrameV19(screen));}settleV15();
         uiAssert(()->{if(!Boolean.TRUE.equals(field(screen,"inPreferencesPage"))||Boolean.TRUE.equals(field(screen,"inInterfaceLayoutPage")))throw new Exception("Interrupted page transition committed stale navigation");invoke(screen,"renderInterfaceLayoutPage",new Class[]{});View decor=screen.getWindow().getDecorView();assertSettingPresence(decor,"个性字体",false);assertSettingPresence(decor,"笔记字体",false);invoke(screen,"renderThemeSettingsPage",new Class[]{});});settleV15();
-        uiAssert(()->{View decor=screen.getWindow().getDecorView();assertSettingPresence(decor,"个性字体",true);String all=visibleText(decor);if(all.indexOf("柠檬黄色")>all.indexOf("清新绿色"))throw new Exception("Yellow theme is not first");UiTokens.configure("yellow");if(UiTokens.paper(false)!=0xfffaf7f0||UiTokens.card(false)!=0xfffffdf7||UiTokens.ink(false)!=0xff573f2f||UiTokens.action(false)!=0xff2b231d)throw new Exception("Yellow baseline colors changed");});
+        uiAssert(()->{View decor=screen.getWindow().getDecorView();assertSettingPresence(decor,"个性字体",true);String all=visibleText(decor);if(all.indexOf("柠檬黄色")>all.indexOf("清新绿色"))throw new Exception("Yellow theme is not first");UiTokens.configure("yellow");if(UiTokens.paper(false)!=0xfffcf9eb||UiTokens.card(false)!=0xfffffef6||UiTokens.ink(false)!=0xff383626||UiTokens.action(false)!=0xff36331e)throw new Exception("Yellow baseline colors changed");});
         HashSet<Integer> papers=new HashSet<>(),cards=new HashSet<>(),inks=new HashSet<>(),actions=new HashSet<>();
         for(String mode:new String[]{"yellow","green","red","blue","night"}){
             uiAssert(()->invoke(screen,"applyThemeChoice",new Class[]{String.class},mode));
@@ -2226,10 +2283,10 @@ public final class UpgradeSmoke extends Instrumentation {
         uiAssert(()->{if(Boolean.TRUE.equals(field(screen,"homeFoodRefreshPending"))||!((Collection<?>)field(screen,"editingMediaItems")).isEmpty()||!selected.equals(HomeCalendarDates.key(pagerV15(screen).currentDate())))throw new Exception("Food refresh did not flush cleanly after leaving media edit mode");assertRenderPure(screen,prefs,before);});
     }
     private void mealPromptV21(MainActivity screen,Context c,android.content.SharedPreferences prefs,String before,String today)throws Exception {
-        uiAssert(()->invoke(screen,"manageDayRecords",new Class[]{String.class},today));settleV15();if(!dialogTextsV20(screen).contains("编辑夜宵记录"))throw new Exception("Today management omits night meal");
+        uiAssert(()->invoke(screen,"manageDayRecords",new Class[]{String.class},today));settleV15();if(!dialogTextsV20(screen).contains("夜"))throw new Exception("Today management omits night meal");
         // Exercise the real choice callback and the custom footer, not a synthetic BACK that
         // some window/IME combinations consume without closing the current application dialog.
-        tapDialogV20(screen,"编辑夜宵记录");settleV15();tapDialogV20(screen,"完成");settleV15();uiAssert(()->mainFocusV21(screen));
+        tapDialogV20(screen,"夜");settleV15();tapDialogV20(screen,"完成");settleV15();uiAssert(()->mainFocusV21(screen));
         final AlertDialog[] dialog={null};final String[] prompt={null};
         uiAssert(()->dialog[0]=(AlertDialog)invoke(screen,"showMealRecordEditor",new Class[]{String.class,String.class},today,"lunch"));settleV15();
         uiAssert(()->{View root=dialog[0].getWindow().getDecorView();android.widget.TextView text=(android.widget.TextView)root.findViewWithTag("meal_record_text");View add=root.findViewWithTag("meal_record_add_image"),done=root.findViewWithTag("meal_record_done");prompt[0]=text.getText().toString();
@@ -4293,7 +4350,7 @@ public final class UpgradeSmoke extends Instrumentation {
         scrollRestoreDetachV35(initial);
         final MainActivity[] live={initial};JSONObject original=new JSONObject(((JSONObject)field(initial,"profile")).toString());
         try{
-            uiAssert(()->{((JSONObject)field(live[0],"profile")).put("decoration","yellow");invoke(live[0],"saveProfile",new Class[]{});invoke(live[0],"applyDecoration",new Class[]{});invoke(live[0],"applyNightModeOverride",new Class[]{});invoke(live[0],"refreshCurrentThemeSurface",new Class[]{});invoke(live[0],"renderCurrent",new Class[]{});nearColorV31(0xfffaf7f0,UiTokens.paper(false),0,"Header fixture lost the normal yellow day palette");});settleV15();prepareAppearanceOriginV35(live[0]);
+            uiAssert(()->{((JSONObject)field(live[0],"profile")).put("decoration","yellow");invoke(live[0],"saveProfile",new Class[]{});invoke(live[0],"applyDecoration",new Class[]{});invoke(live[0],"applyNightModeOverride",new Class[]{});invoke(live[0],"refreshCurrentThemeSurface",new Class[]{});invoke(live[0],"renderCurrent",new Class[]{});nearColorV31(0xfffcf9eb,UiTokens.paper(false),0,"Header fixture lost the normal yellow day palette");});settleV15();prepareAppearanceOriginV35(live[0]);
             int cycle=0;
             for(boolean night:new boolean[]{false,true,false,true}){
                 final int pass=cycle++;
@@ -5495,7 +5552,7 @@ public final class UpgradeSmoke extends Instrumentation {
     private void goalPersistedV067(Context c,int expected)throws Exception {if(PrivateProfileStore.read(c).optInt("dailyCalorieGoal")!=expected)throw new Exception("Inline goal persistence differs from explicit save");}
     private void nutritionInlineV067(MainActivity screen,Context c,android.content.SharedPreferences prefs,String before,String name)throws Exception {
         setHomeDateV22(screen,"2000-03-08",false);final String selected=(String)invoke(screen,"homeDate",new Class[]{});final AlertDialog[] dialog={null};
-        uiAssert(()->dialog[0]=((FoodUi)invoke(screen,"foodUi",new Class[]{})).dayNutrition(selected));settleV15();View original=dialog[0].getWindow().getDecorView();
+        uiAssert(()->dialog[0]=((FoodUi)invoke(screen,"foodUi",new Class[]{})).dayCalories(selected));settleV15();View original=dialog[0].getWindow().getDecorView();
         uiAssert(()->{
             View entry=original.findViewWithTag("day_nutrition_goal"),done=original.findViewWithTag("day_nutrition_done");if(entry==null||done==null||done.getHeight()<PaperComponents.dp(c,44)||nutritionRootsV067()!=1)throw new Exception("Nutrition summary footer is not compact and accessible");
             int gap=screenRect(done).top-screenRect(entry).bottom;if(gap<0||gap>PaperComponents.dp(c,24))throw new Exception("Nutrition summary retains excessive empty footer space: "+gap);
@@ -5509,7 +5566,7 @@ public final class UpgradeSmoke extends Instrumentation {
         openGoalV067(dialog[0]);uiAssert(()->{goalInputV067(dialog[0]).setText("1700");goalInputV067(dialog[0]).onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);});settleV15();goalPersistedV067(c,1700);screenshot(name+"-nutrition-goal-saved");
         openGoalV067(dialog[0]);final android.widget.EditText[] closedInput={null};uiAssert(()->{closedInput[0]=goalInputV067(dialog[0]);closedInput[0].setText("2400");});goalActionV067(dialog[0],"day_nutrition_done");goalPersistedV067(c,1700);
         uiAssert(()->{if(dialog[0].isShowing())throw new Exception("Done did not close original nutrition dialog");closedInput[0].onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);});goalPersistedV067(c,1700);
-        uiAssert(()->dialog[0]=((FoodUi)invoke(screen,"foodUi",new Class[]{})).dayNutrition(selected));settleV15();openGoalV067(dialog[0]);uiAssert(()->goalInputV067(dialog[0]).setText("2500"));
+        uiAssert(()->dialog[0]=((FoodUi)invoke(screen,"foodUi",new Class[]{})).dayCalories(selected));settleV15();openGoalV067(dialog[0]);uiAssert(()->goalInputV067(dialog[0]).setText("2500"));
         for(int i=0;i<3&&dialog[0].isShowing();i++){sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);waitForIdleSync();}goalPersistedV067(c,1700);uiAssert(()->{if(dialog[0].isShowing())dialog[0].dismiss();});settleV15();
         if(!before.equals(prefs.getString(NutritionStore.DAYS,"{}"))||!selected.equals(invoke(screen,"homeDate",new Class[]{})))throw new Exception("Inline goal changed diary/manual nutrition or selected date");
         uiAssert(()->{HomeCalendarView calendar=calendarV15(screen);if(((Number)ownField(calendar,"calorieGoal")).intValue()!=1700)throw new Exception("Underlying calendar retained the old saved goal");});
@@ -6789,8 +6846,8 @@ public final class UpgradeSmoke extends Instrumentation {
         screenshot("v063b4-settings-without-meal-management");
         uiAssert(()->invoke(screen,"showTab",new Class[]{int.class,boolean.class},1,false));settleV15();
         uiAssert(()->{
-            if(((View)field(screen,"content")).findViewWithTag("v2_week_report")==null)
-                throw new Exception("Footprints lost its retained weekly-report entry");
+            if(((View)field(screen,"content")).findViewWithTag("main_peer_footprints")==null)
+                throw new Exception("Footprints did not return to its shelf");
         });
         uiAssert(()->invoke(screen,"renderBookDetail",new Class[]{String.class,boolean.class},date,false));settleV15();
         uiAssert(()->{
@@ -7608,7 +7665,7 @@ public final class UpgradeSmoke extends Instrumentation {
             float allowed=reverse?.30f:.16f;
             if(maxStep[0]>allowed)throw new Exception("Book shrink caught up in a large step: "+maxStep[0]);
             uiAssert(()->{
-                if(((Number)field(screen,"currentTab")).intValue()!=1||((View)field(screen,"content")).findViewWithTag("v2_week_report")==null)
+                if(((Number)field(screen,"currentTab")).intValue()!=1||((View)field(screen,"content")).findViewWithTag("main_peer_footprints")==null)
                     throw new Exception("Closing did not return to Footprints");
             });
             JSONObject result=new JSONObject().put("midOpeningReverse",reverse).put("requestToFirstCloseDrawMs",(firstDraw[0]-request)/1_000_000d)
@@ -7823,6 +7880,10 @@ public final class UpgradeSmoke extends Instrumentation {
         uiAssert(()->{
             Object opening=field(screen,"bookOpeningOverlay");
             if(opening!=null&&!Class.forName("com.eatrecord.app.ComposeBookTransition").isInstance(opening))throw new Exception("Book motion is not hosted by Compose");
+            if (reverse && screen.getWindow().getDecorView().isHardwareAccelerated()) {
+                if (ownField(opening, "retainedShelf") == null || ownField(opening, "outgoingScreen") != null)
+                    throw new Exception("The attached shelf was replaced with a screen bitmap");
+            }
             if(noAnchor)source[0].setTag("qa-temporarily-missing-book-anchor");
         });
         final View root=(View)field(screen,"root");final JSONArray frames=new JSONArray();final Throwable[] failure={null};
@@ -8926,6 +8987,1231 @@ public final class UpgradeSmoke extends Instrumentation {
         Bundle result=new Bundle();result.putString("stream","PASS Beta10 phase="+phase+": targeted independent synthetic-fixture checks completed; private cache file bytes/mtime and font profile restored in caches phase, HTTP(S)=0.\n");finish(Activity.RESULT_OK,result);
     }
 
+    private void foodPhotoGroupsV064(Context context, android.content.SharedPreferences prefs)throws Exception {
+        String date=HomeCalendarDates.key(Calendar.getInstance()), id="qa-v064b4-main", meal="breakfast";
+        JSONObject diary=new JSONObject(), day=new JSONObject();
+        diary.put(date,day);
+        JSONObject breakfast=new JSONObject();day.put(meal,breakfast);
+        JSONArray foods=new JSONArray(), originals=new JSONArray();
+        breakfast.put("foodItems",foods).put("photos",originals);
+        for(int i=0;i<5;i++){
+            String original="qa_group_original_"+i+".png", alpha="qa_group_alpha_"+i+".png";
+            groupImage(context,original,0xffe0a569,true);
+            groupImage(context,alpha,0xffbb723f+i*0x001419,false);
+            JSONObject food=new JSONObject().put("id",i==0?id:"qa-v064b4-"+i)
+                    .put("sourcePhoto",original).put("cutoutFile",alpha).put("dishName","测试餐食 "+(i+1))
+                    .put("estimatedGrams",100+i).put("status","completed").put("analysisStatus","completed")
+                    .put("nutrients",new JSONObject().put("caloriesKcal",100+i));
+            foods.put(food);originals.put(original);
+        }
+        installTransport();
+        streamName=false;
+        JSONObject profile=new JSONObject().put("apiEnabled",true).put("foodAutoAnalyze",true)
+                .put("foodPhotoConsent",true).put("apiEndpoint","https://food.qa.invalid/v1/chat/completions")
+                .put("apiModel","qa-vision").put("apiKey","qa-not-a-real-key").put("foodRecognitionOnboardingSeen",true)
+                .put("seenAnnouncementVersion",context.getPackageManager().getPackageInfo(context.getPackageName(),0).versionName);
+        if(!PrivateProfileStore.write(context,profile))throw new Exception("Cannot seed QA profile");
+        if(!prefs.edit().putString(NutritionStore.DAYS,diary.toString()).putString(FoodDraftStore.KEY,"{}")
+                .putString(FoodAnalysisJobService.QUEUE,"[]").commit())throw new Exception("Cannot seed QA diary");
+        MainActivity activity=(MainActivity)startActivitySync(new Intent(context,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        settleV15();
+        String source="draft_qa_v064b4_drink.jpg";
+        File original=new File(context.getFilesDir(),source);
+        if(original.isFile()&&!original.delete())throw new Exception("Cannot reset QA photo");
+        try(InputStream asset=context.getAssets().open("qa/food.jpg")){FoodSourceCopy.copy(asset,original,FoodSourceCopy.MAX_ORIGINAL_BYTES);}
+        if(!FoodAnalysisJobService.enqueueDraft(context,date,meal,source,false,id,""))throw new Exception("Attachment enqueue failed");
+        uiAssert(()->invoke(activity,"showFoodProcessing",new Class[]{String.class,String.class,List.class},date,meal,Collections.singletonList(source)));
+        JSONObject draft=waitDraft(context,source,"photo_ready",180000);
+        if(apiCalls.get()!=0||!FoodDraftStore.references(draft,source)
+                ||FoodPhotos.all(NutritionStore.find(NutritionStore.meal(NutritionStore.read(prefs,NutritionStore.DAYS),date,meal),id)).size()!=1)
+            throw new Exception("Draft leaked to nutrition or the live diary");
+        Bitmap cutout=FoodImageIO.decode(new File(context.getFilesDir(),draft.getString("cutoutFile")),2048);
+        if(cutout==null)throw new Exception("Android decoder did not make the fixture sticker: "+draft.optString("cutoutError"));
+        JSONArray crop=draft.getJSONArray("cutoutRect");
+        Bitmap full=Bitmap.createBitmap(768,1024,Bitmap.Config.ARGB_8888);
+        new Canvas(full).drawBitmap(cutout,null,new Rect(crop.getInt(0),crop.getInt(1),crop.getInt(2),crop.getInt(3)),new Paint(Paint.FILTER_BITMAP_FLAG));
+        try{
+            for(int y=269;y<330;y++)for(int x=191;x<257;x++)if(Color.alpha(full.getPixel(x,y))>24)
+                throw new Exception("Detached cream-top island survived at "+x+","+y);
+            for(float[] point:new float[][]{{.38f,.39f},{.39f,.52f},{.38f,.81f},{.65f,.316f}}){
+                if(Color.alpha(full.getPixel(Math.round(768*point[0]),Math.round(1024*point[1])))<128)
+                    throw new Exception("Cup, cream or connected spoon missing at "+Arrays.toString(point));
+            }
+        }finally{full.recycle();cutout.recycle();}
+        settleV15();
+        screenshot("v064b4-drink-confirm");
+        if(!clickLocalTextV20(activity,"添加照片"))throw new Exception("Attachment confirm button missing");
+        settleV15();
+        if(!FoodDraftStore.confirm(context,Collections.singletonList(source)))throw new Exception("Attachment confirmation was not idempotent");
+        if(!FoodPhotoTransactions.setCover(context,date,id,source))throw new Exception("Set group cover failed");
+        uiAssert(()->{
+            invoke(activity,"openInterfaceLayoutPage",new Class[]{boolean.class},true);
+        });
+        settleV15();
+        if(!clickLocalTextV20(null,"今日首屏显示多张"))throw new Exception("Four-food toggle not reachable");
+        settleV15();
+        if(!NutritionStore.read(prefs,NutritionStore.PROFILE).optBoolean(TodayPaperView.MULTIPLE_HOME_FOODS))
+            throw new Exception("Four-food layout switch did not persist");
+        uiAssert(()->{
+            invoke(activity,"closeInterfaceLayoutPage",new Class[]{});
+        });
+        settleV15();
+        uiAssert(()->{
+            setMainField(activity,"days",NutritionStore.read(prefs,NutritionStore.DAYS));
+            invoke(activity,"showTab",new Class[]{int.class,boolean.class},0,false);
+        });
+        settleV15();
+        View paper=paperV15(activity);
+        FoodPhotoDeck deck=paper.findViewWithTag("day_food_photo_deck");
+        if(deck==null)throw new Exception("Missing grouped media in compact journal");
+        final float[] point=new float[2];
+        uiAssert(()->{
+            View scope=paper.findViewWithTag("today_paper_viewport");
+            Rect viewport=new Rect();scope.getGlobalVisibleRect(viewport);
+            for(int i=0;i<4;i++){
+                View cell=paper.findViewWithTag("day_food_breakfast_"+(i==0?id:"qa-v064b4-"+i));
+                View title=cell.findViewWithTag("day_entry_label");
+                Rect bounds=new Rect();
+                if(!title.getGlobalVisibleRect(bounds)||bounds.bottom>viewport.bottom)throw new Exception("Food "+(i+1)+" layout clipped");
+            }
+            int[] screen=new int[2];deck.getLocationOnScreen(screen);
+            boolean found=false;
+            for(int y=deck.getHeight()/2;y<deck.getHeight()*3/4;y++){
+                int x=deck.getWidth()/2;
+                if(deck.containsMediaPoint(x,y)){point[0]=screen[0]+x;point[1]=screen[1]+y;found=true;break;}
+            }
+            if(!found)throw new Exception("Missing tappable group pixels");
+        });
+        screenshot("v064b4-four-foods");
+        gestureScreenV20=activity;
+        try{
+            long down=android.os.SystemClock.uptimeMillis();
+            float dx=deck.getWidth()*.50f;
+            pointerV15(down,MotionEvent.ACTION_DOWN,point[0],point[1]);
+            movesV15(down,point[0],point[1],point[0]+dx,point[1],5);
+            pointerV15(down,MotionEvent.ACTION_UP,point[0]+dx,point[1]);
+            settleV15();
+            if(!"qa_group_original_0.png".equals(deck.selectedFile())||!date.equals(field(activity,"homeDateKey")))
+                throw new Exception("Food swipe lost its angle or changed the date");
+        }finally{gestureScreenV20=null;}
+        uiAssert(()->invoke(activity,"showPhotoViewer",new Class[]{String.class,String.class,String.class},date,meal,source));
+        settleV15();
+        View counter=activity.getWindow().getDecorView().findViewWithTag("photo_viewer_counter");
+        if(!(counter instanceof android.widget.TextView)||!"2/2".contentEquals(((android.widget.TextView)counter).getText()))
+            throw new Exception("Zoom opened a different food or missed the selected angle");
+        screenshot("v064b4-group-zoom");
+        uiAssert(()->invoke(activity,"closePhotoViewer",new Class[]{}));
+        if(!FoodPhotoTransactions.merge(context,date,id,"qa-v064b4-1"))throw new Exception("Merge did not save");
+        JSONObject group=NutritionStore.find(NutritionStore.meal(NutritionStore.read(prefs,NutritionStore.DAYS),date,meal),id);
+        if(FoodPhotos.all(group).size()!=3||group.getJSONObject("nutrients").getInt("caloriesKcal")!=100)
+            throw new Exception("Merged group did not preserve target nutrition");
+        uiAssert(()->invoke(activity,"stageFoodEstimateReview",new Class[]{String.class,String.class,String.class,String.class},
+                date,meal,id,source));
+        String review="";
+        for(int tries=0;tries<80&&review.isEmpty();tries++){
+            for(String pending:FoodDraftStore.pendingSources(context))if(pending.startsWith("draft_estimate_"))review=pending;
+            if(review.isEmpty())Thread.sleep(100);
+        }
+        if(review.isEmpty())throw new Exception("Estimate review was not staged");
+        waitDraft(context,review,"completed",45000);
+        if(NutritionStore.displayDayCalories(NutritionStore.read(prefs,NutritionStore.DAYS).getJSONObject(date))!=409)
+            throw new Exception("Candidate estimate changed saved calories before confirmation");
+        if(!clickLocalTextV20(activity,"应用新估算"))throw new Exception("Estimate confirmation button missing");
+        settleV15();
+        group=NutritionStore.find(NutritionStore.meal(NutritionStore.read(prefs,NutritionStore.DAYS),date,meal),id);
+        if(group.getJSONObject("nutrients").getInt("caloriesKcal")!=676||!source.equals(group.optString("nutritionReferencePhoto"))
+                ||FoodPhotos.all(group).size()!=3||apiCalls.get()!=1)throw new Exception("Candidate not applied solely to existing group");
+        if(!FoodAnalysisJobService.moveMeal(context,date,meal,"lunch",id))throw new Exception("Group move failed");
+        if(FoodPhotoTransactions.recycle(context,date,id,"")||!FoodPhotoTransactions.split(context,date,id))
+            throw new Exception("Merged food must split before whole-record removal");
+        if(!FoodPhotoTransactions.recycle(context,date,id,source)||!FoodPhotoTransactions.recycle(context,date,id,""))
+            throw new Exception("Angle and group recycle failed");
+        JSONArray bin=NutritionStore.read(prefs,NutritionStore.PROFILE).getJSONArray("recycleBin");
+        final byte[][] backup=new byte[1][];
+        uiAssert(()->{
+            backup[0]=(byte[])invoke(activity,"buildBackupBytes",new Class[]{boolean.class},false);
+            invoke(activity,"restoreBackupFromStream",new Class[]{InputStream.class,boolean.class},
+                    new ByteArrayInputStream(backup[0]),false);
+        });
+        if(!FoodPhotoTransactions.restore(context,1,bin.getJSONObject(1))
+                ||!FoodPhotoTransactions.restore(context,0,bin.getJSONObject(0)))throw new Exception("Restore lost group or angle");
+        group=NutritionStore.find(NutritionStore.meal(NutritionStore.read(prefs,NutritionStore.DAYS),date,"lunch"),id);
+        if(FoodPhotos.all(group).size()!=2)throw new Exception("Restored food did not retain both original angles");
+        for(String file:FoodPhotos.media(group))if(!new File(context.getFilesDir(),file).isFile())throw new Exception("Backup dropped group media");
+        Bundle result=new Bundle();
+        result.putString("stream","PASS 0.6.4-beta.4: Android local drink mask and connected spoon, staged local-only attachment, idempotent confirm, cover, actual compact grid and swipe, scoped zoom, merge, mock estimate review, move, single-angle and group recycle, ZIP backup/restore. Mock API calls="+apiCalls.get()+".\n");
+        finish(Activity.RESULT_OK,result);
+    }
+
+    private static void groupImage(Context context,String name,int color,boolean original)throws Exception {
+        Bitmap image=Bitmap.createBitmap(192,192,Bitmap.Config.ARGB_8888);
+        if(original)image.eraseColor(0xffd4b894);
+        Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG);ink.setColor(color);
+        new Canvas(image).drawOval(new RectF(17,29,176,164),ink);
+        try(OutputStream out=new FileOutputStream(new File(context.getFilesDir(),name))){
+            if(!image.compress(Bitmap.CompressFormat.PNG,100,out))throw new Exception("Cannot write QA image");
+        }finally{image.recycle();}
+    }
+
+    private void foodArrangementV064(Context context,android.content.SharedPreferences prefs)throws Exception {
+        boolean compact=!"single".equals(args.getString("layout"));
+        String label=compact?"compact":"single";
+        String date=HomeCalendarDates.key(Calendar.getInstance());
+        FoodAnalysisJobService.cancelAll(context);
+        FoodDraftStore.discard(context,FoodDraftStore.pendingSources(context));
+        java.util.concurrent.atomic.AtomicInteger requests=denyNetworkV22();
+        JSONObject day=new JSONObject();
+        String[] ids={"qa-b5-a","qa-b5-b","qa-b5-c","qa-b5-d"};
+        int[] colors={0xffd88963,0xff7ca076,0xffd5ac6b,0xffb582b6};
+        for(int i=0;i<ids.length;i++){
+            String source=ids[i]+"-source.png",alpha=ids[i]+"-cutout.png";
+            groupImage(context,source,colors[i],true);
+            groupImage(context,alpha,colors[i],false);
+            JSONObject food=new JSONObject().put("id",ids[i]).put("dishName","餐食 "+(i+1)).put("estimatedGrams",80+i*20)
+                .put("sourcePhoto",source).put("cutoutFile",alpha).put("nutrients",new JSONObject().put("caloriesKcal",100+i))
+                .put("status","completed").put("analysisStatus","completed");
+            day.put(NutritionStore.MEALS[i],new JSONObject().put("photos",new JSONArray().put(source))
+                    .put("foodItems",new JSONArray().put(food)).put("text","备注 "+(i+1)));
+        }
+        JSONObject settings=new JSONObject().put(TodayPaperView.MULTIPLE_HOME_FOODS,compact)
+                .put("foodRecognitionOnboardingSeen",true)
+                .put("seenAnnouncementVersion",context.getPackageManager().getPackageInfo(context.getPackageName(),0).versionName);
+        if(!PrivateProfileStore.write(context,settings)||!prefs.edit()
+                .putString(NutritionStore.DAYS,new JSONObject().put(date,day).toString()).commit())
+            throw new Exception("Cannot seed food arrangement");
+        MainActivity screen=(MainActivity)startActivitySync(new Intent(context,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        settleV15();
+        gestureScreenV20=screen;
+        try{
+            TodayPaperView paper=paperV15(screen).findViewWithTag("today_paper");
+            TodayFoodDrag arrangement=(TodayFoodDrag)ownField(paper,"foodDrag");
+            TodayFoodDrag.Card a=arrangement.card(ids[0]),b=arrangement.card(ids[1]);
+            float[] from=centerB5(a.image);
+            long hold=holdB5(from);
+            requireArmedB5(screen,paper,arrangement,a,"first hold");
+            float[] edge=centerB5(b.image);
+            if(!compact){
+                View port=paperV15(screen);
+                float[] bounds=centerB5(port);
+                pointerV15(hold,MotionEvent.ACTION_MOVE,from[0],bounds[1]+port.getHeight()/2f-14);
+                long until=android.os.SystemClock.uptimeMillis()+3600;
+                do{
+                    Thread.sleep(35);
+                    edge=centerB5(b.image);
+                }while(edge[1]>bounds[1]+port.getHeight()/4f&&android.os.SystemClock.uptimeMillis()<until);
+                if(edge[1]>bounds[1]+port.getHeight()/4f)throw new Exception("Long press did not autoscroll to second food");
+                edge[1]+=PaperComponents.dp(context,44);
+            }else edge[0]+=b.image.getWidth()*.27f;
+            pointerV15(hold,MotionEvent.ACTION_MOVE,edge[0],edge[1]);
+            requireDropB5(arrangement, false,ids[1],"outside-center");
+            Thread.sleep(160);
+            screenshotNowV15("v064b5-"+label+"-insert");
+            pointerV15(hold,MotionEvent.ACTION_UP,edge[0],edge[1]);
+            settleV15();
+            JSONObject reordered=NutritionStore.read(prefs,NutritionStore.DAYS).getJSONObject(date);
+            if(!DayFoodEntries.collect(reordered).get(0).item.optString("id").equals(ids[1])
+                    ||NutritionStore.displayDayCalories(reordered)!=406
+                    ||NutritionStore.find(reordered.getJSONObject("breakfast"),ids[0])==null)
+                throw new Exception("Outside-center drop did not reorder while preserving meal and energy");
+            if(arrangement.card(ids[0]).image!=a.image||arrangement.card(ids[1]).image!=b.image)
+                throw new Exception("Reorder replaced decoded image views");
+
+            final TodayPaperView activePaper=paper;
+            final TodayFoodDrag.Card reorderedFirst=b;
+            if(!compact)uiAssert(()->((android.widget.ScrollView)activePaper.getParent()).scrollTo(0,reorderedFirst.row.getTop()));
+            settleV15();
+            b=arrangement.card(ids[1]);a=arrangement.card(ids[0]);
+            float[] target=centerB5(b.image);
+            hold=holdB5(target);
+            requireArmedB5(screen,paper,arrangement,b,"hold after reorder");
+            pointerV15(hold,MotionEvent.ACTION_MOVE,target[0]+PaperComponents.dp(context,28),target[1]);
+            pointerV15(hold,MotionEvent.ACTION_CANCEL,target[0]+PaperComponents.dp(context,28),target[1]);
+            settleV15();
+            if(paper.arrangingFood()||!reordered.toString().equals(NutritionStore.read(prefs,NutritionStore.DAYS).getJSONObject(date).toString()))
+                throw new Exception("Canceled drag persisted a change or retained an overlay");
+
+            if(!compact){
+                final TodayFoodDrag.Card source=a;
+                uiAssert(()->((android.widget.ScrollView)activePaper.getParent()).scrollTo(0,source.row.getTop()));
+                settleV15();
+            }
+            from=centerB5(a.image);
+            target=centerB5(b.image);
+            hold=holdB5(from);
+            requireArmedB5(screen,paper,arrangement,a,"hold before merge");
+            if(!compact){
+                View port=paperV15(screen);
+                float[] bounds=centerB5(port);
+                pointerV15(hold,MotionEvent.ACTION_MOVE,from[0],bounds[1]-port.getHeight()/2f+14);
+                long until=android.os.SystemClock.uptimeMillis()+3600;
+                do{
+                    Thread.sleep(35);
+                    target=centerB5(b.image);
+                }while(target[1]<bounds[1]-port.getHeight()/4f&&android.os.SystemClock.uptimeMillis()<until);
+            }
+            pointerV15(hold,MotionEvent.ACTION_MOVE,target[0],target[1]);
+            requireDropB5(arrangement,true,ids[1],"center");
+            Thread.sleep(170);
+            screenshotNowV15("v064b5-"+label+"-center");
+            pointerV15(hold,MotionEvent.ACTION_UP,target[0],target[1]);
+            settleV15();
+            JSONObject merged=NutritionStore.read(prefs,NutritionStore.DAYS).getJSONObject(date);
+            JSONObject combined=FoodArrangement.find(merged,ids[1]);
+            if(!FoodArrangement.merged(combined)||FoodArrangement.find(merged,ids[0])!=null
+                    ||!"餐食 2".equals(combined.optString("dishName"))||NutritionStore.displayDayCalories(merged)!=306)
+                throw new Exception("Center drop did not keep the destination food");
+            b=arrangement.card(ids[1]);
+            if(!(b.image instanceof FoodPhotoDeck))throw new Exception("Merge did not produce a usable deck");
+            FoodPhotoDeck deck=(FoodPhotoDeck)b.image;
+            deckMotionB5(deck);
+            screenshotNowV15("v064b5-"+label+"-selected-angle");
+
+            showFoodControlB5(b,"解除合并");
+            if(!dialogTextsV20(screen).contains("解除合并？"))throw new Exception("Group top-right control did not confirm split");
+            if(!clickLocalTextV20(screen,"取消"))throw new Exception("Cannot cancel split");
+            settleV15();
+            if(!FoodArrangement.merged(FoodArrangement.find(NutritionStore.read(prefs,NutritionStore.DAYS).getJSONObject(date),ids[1])))
+                throw new Exception("Cancel split changed records");
+            showFoodControlB5(b,"解除合并");
+            if(!clickLocalTextV20(screen,"解除合并"))throw new Exception("Cannot accept split");
+            settleV15();
+            JSONObject split=NutritionStore.read(prefs,NutritionStore.DAYS).getJSONObject(date);
+            if(FoodArrangement.merged(FoodArrangement.find(split,ids[1]))||NutritionStore.displayDayCalories(split)!=406
+                    ||NutritionStore.find(split.getJSONObject("breakfast"),ids[0])==null)
+                throw new Exception("Split did not restore original food and calorie count");
+            paper=paperV15(screen).findViewWithTag("today_paper");
+            arrangement=(TodayFoodDrag)ownField(paper,"foodDrag");
+            b=arrangement.card(ids[1]);
+            showFoodControlB5(b,"删除这份食物");
+            if(!dialogTextsV20(screen).contains("删除这份食物？")||!clickLocalTextV20(screen,"确认"))
+                throw new Exception("Single food did not get normal recycle confirmation");
+            settleV15();
+            JSONObject deleted=NutritionStore.read(prefs,NutritionStore.DAYS).getJSONObject(date);
+            JSONArray bin=NutritionStore.read(prefs,NutritionStore.PROFILE).optJSONArray("recycleBin");
+            if(FoodArrangement.find(deleted,ids[1])!=null||NutritionStore.displayDayCalories(deleted)!=305
+                    ||bin==null||bin.length()!=1||requests.get()!=0)
+                throw new Exception("Single delete failed, duplicated recycle rows, or sent HTTP");
+        }finally{gestureScreenV20=null;}
+        Bundle result=new Bundle();
+        result.putString("stream","PASS Beta5 "+label+": real long press and drag, outside-center reorder, center merge, drag cancel, retained bitmap views, swipe progress and swap, split confirmation/cancel, restored meal and nutrition, single recycle. HTTP(S)=0.\n");
+        finish(Activity.RESULT_OK,result);
+    }
+
+    private float[] centerB5(View view)throws Exception{
+        float[] position=new float[2];
+        uiAssert(()->{
+            int[] start=new int[2];view.getLocationOnScreen(start);
+            position[0]=start[0]+view.getWidth()/2f;position[1]=start[1]+view.getHeight()/2f;
+        });
+        return position;
+    }
+
+    private void requireArmedB5(MainActivity screen,TodayPaperView paper,TodayFoodDrag arrangement,
+                               TodayFoodDrag.Card card,String phase)throws Exception{
+        if(Boolean.TRUE.equals(ownField(arrangement,"armed")))return;
+        throw new Exception(phase+" did not arm, currentPaper="+(paperV15(screen).findViewWithTag("today_paper")==paper)
+                +", attached="+card.touch.isAttachedToWindow()+", shown="+card.touch.isShown()
+                +", pointer="+ownField(arrangement,"pointer")+", pressed="+(ownField(arrangement,"pressed")!=null)
+                +", busy="+arrangement.busy()+", point="+Arrays.toString(centerB5(card.image)));
+    }
+
+    private void requireDropB5(TodayFoodDrag drag,boolean merge,String target,String phase)throws Exception {
+        final Object[] choice=new Object[1];
+        uiAssert(()->{
+            Method method=TodayFoodDrag.class.getDeclaredMethod("pickDrop");method.setAccessible(true);
+            if(ownField(drag,"ghost")!=null)choice[0]=method.invoke(drag);
+        });
+        TodayFoodDrag.Drop drop=(TodayFoodDrag.Drop)choice[0];
+        if(drop==null||drop.merge!=merge||!target.equals(drop.target))
+            throw new Exception(phase+" did not resolve expected drop target, chosen="+(drop==null?"none":drop.target+"/"+drop.merge)
+                    +", ghost="+(ownField(drag,"ghost")!=null)+", finger="+ownField(drag,"fingerX")+"/"+ownField(drag,"fingerY"));
+    }
+
+    private long holdB5(float[] position)throws Exception{
+        long down=android.os.SystemClock.uptimeMillis();
+        pointerV15(down,MotionEvent.ACTION_DOWN,position[0],position[1]);
+        Thread.sleep(650);
+        waitForIdleSync();
+        return down;
+    }
+
+    private void showFoodControlB5(TodayFoodDrag.Card card,String name)throws Exception {
+        long down=holdB5(centerB5(card.image));
+        float[] point=centerB5(card.image);
+        pointerV15(down,MotionEvent.ACTION_UP,point[0],point[1]);
+        View control=(View)ownField(card.touch.getTag(),"closeButton");
+        if(!control.isShown()||!name.contentEquals(control.getContentDescription()))throw new Exception("Long press did not reveal "+name);
+        point=centerB5(control);
+        down=holdB5(point);
+        // The long press opens a new window before the original pointer ends.
+        // End the original stream at its owner, even during the focus transfer.
+        final float[] released=point;
+        final long pressed=down;
+        uiAssert(()->{
+            MainActivity activity=gestureScreenV20;
+            int[] origin=new int[2];activity.getWindow().getDecorView().getLocationOnScreen(origin);
+            MotionEvent cancel=MotionEvent.obtain(pressed,android.os.SystemClock.uptimeMillis(),MotionEvent.ACTION_CANCEL,
+                    released[0],released[1],0);
+            cancel.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            cancel.offsetLocation(-origin[0],-origin[1]);
+            try{activity.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
+        });
+        waitForIdleSync();
+    }
+
+    private void deckMotionB5(FoodPhotoDeck deck)throws Exception{
+        @SuppressWarnings("unchecked") Map<Integer,View> cards=(Map<Integer,View>)ownField(deck,"cards");
+        View front=cards.get(0),back=cards.get(1);
+        if(!TodayPaperView.previewReady(front)||!TodayPaperView.previewReady(back))throw new Exception("Deck was not prepared");
+        float[] p=centerB5(deck);
+        long down=android.os.SystemClock.uptimeMillis();
+        pointerV15(down,MotionEvent.ACTION_DOWN,p[0],p[1]);
+        float edge=p[0]-deck.getWidth()*.17f;
+        pointerV15(down,MotionEvent.ACTION_MOVE,edge,p[1]);
+        if(android.animation.ValueAnimator.areAnimatorsEnabled()&&
+                (Math.abs(front.getTranslationX())<2||back.getAlpha()<=.65f||!deck.selectedFile().endsWith("b-source.png")))
+            throw new Exception("Views did not move continuously before release");
+        screenshotNowV15("v064b5-during-swipe");
+        pointerV15(down,MotionEvent.ACTION_CANCEL,edge,p[1]);
+        settleV15();
+        if(Math.abs(front.getTranslationX())>.5f||!deck.selectedFile().endsWith("b-source.png"))
+            throw new Exception("Canceled swipe did not return");
+        down=android.os.SystemClock.uptimeMillis();
+        pointerV15(down,MotionEvent.ACTION_DOWN,p[0],p[1]);
+        edge=p[0]-deck.getWidth()*.46f;
+        movesV15(down,p[0],p[1],edge,p[1],6);
+        pointerV15(down,MotionEvent.ACTION_UP,edge,p[1]);
+        settleV15();
+        if(!deck.selectedFile().endsWith("a-source.png")||cards.get(0)!=front||cards.get(1)!=back
+                ||Math.abs(back.getTranslationX())>.5f||back.getAlpha()!=1f)
+            throw new Exception("Swipe did not hand prepared cards off continuously");
+    }
+
+    private void homeCaloriesV064(Context context, android.content.SharedPreferences prefs) throws Exception {
+        boolean compact = "true".equals(args.getString("compact"));
+        String mode = compact ? "compact" : "single";
+        Calendar today = Calendar.getInstance(), yesterday = (Calendar) today.clone();
+        yesterday.add(Calendar.DATE, -1);
+        String key = HomeCalendarDates.key(today), previousKey = HomeCalendarDates.key(yesterday);
+        FoodAnalysisJobService.cancelAll(context);
+        java.util.concurrent.atomic.AtomicInteger requests = denyNetworkV22();
+        JSONObject settings = new JSONObject()
+                .put("dailyCalorieGoal", 600)
+                .put("decoration", compact ? "yellow" : "green")
+                .put("nightMode", false)
+                .put(TodayPaperView.MULTIPLE_HOME_FOODS, compact)
+                .put("foodRecognitionOnboardingSeen", true)
+                .put("seenAnnouncementVersion", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName);
+        JSONObject original = new JSONObject().put(previousKey,
+                new JSONObject().put("manualCaloriesOverride", true).put("manualCaloriesTotal", 300));
+        if (!PrivateProfileStore.write(context, settings) ||
+                !prefs.edit().putString(NutritionStore.DAYS, original.toString()).commit())
+            throw new Exception("Home calorie fixture unavailable");
+        MainActivity first = (MainActivity) startActivitySync(new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        settleV15();
+        String[] greeting = {""};
+        uiAssert(() -> {
+            View page = paperV15(first);
+            if (!"0 / 600 kcal".contentEquals(todayTextV7(page, "today_energy")))
+                throw new Exception("Empty day must retain its zero progress");
+            ViewGroup empty = page.findViewWithTag("day_empty_guide");
+            if (empty == null || empty.isClickable() || empty.getChildCount() != 2
+                    || empty.findViewWithTag("day_empty_bowl") == null)
+                throw new Exception("Empty paper must show the original bowl and one text view");
+            android.widget.TextView message = empty.findViewWithTag("day_empty_instruction");
+            if (message.getLineCount() != 1) throw new Exception("Empty greeting occupies more than one line");
+            greeting[0] = message.getText().toString();
+            assertHomeSpacingV7(first);
+            assertRenderPure(first, prefs, original.toString());
+        });
+        screenshotNowV15("v064b12-" + mode + "-empty");
+        uiAssert(first::finish);
+        waitForIdleSync();
+        MainActivity screen = (MainActivity) startActivitySync(new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        settleV15();
+        uiAssert(() -> {
+            if (greeting[0].contentEquals(todayTextV7(paperV15(screen), "day_empty_instruction")))
+                throw new Exception("Reopening repeated the previous greeting");
+        });
+
+        JSONArray foodItems = new JSONArray(), files = new JSONArray();
+        int[] energies = {180, 160, 155, 150};
+        for (int i = 0; i < energies.length; i++) {
+            String id = "qa-b7-" + i, source = id + "-source.png", sticker = id + "-sticker.png";
+            groupImage(context, source, 0xffb67d5e - i * 0x001100, true);
+            groupImage(context, sticker, 0xffb67d5e - i * 0x001100, false);
+            foodItems.put(new JSONObject().put("id", id).put("dishName", i == 0 ? "番茄鸡蛋饭" : "餐食 " + (i + 1))
+                    .put("sourcePhoto", source).put("cutoutFile", sticker).put("status", "completed")
+                    .put("nutrients", new JSONObject().put("caloriesKcal", energies[i])
+                            .put("carbsG", 40 + i).put("proteinG", 10 + i).put("fatG", 5 + i)
+                            .put("fiberG", 2 + i).put("sodiumMg", 250 + i * 25)));
+            files.put(source);
+        }
+        JSONObject diary = new JSONObject(original.toString()).put(key, new JSONObject().put("lunch",
+                new JSONObject().put("photos", files).put("foodItems", foodItems)));
+        String before = diary.toString();
+        uiAssert(() -> {
+            if (!prefs.edit().putString(NutritionStore.DAYS, before).commit()) throw new Exception("Food fixture failed");
+            setMainField(screen, "days", diary);
+            invoke(screen, "renderCurrent", new Class[]{});
+        });
+        settleV15();
+        Rect[] calorieRect = {null};
+        uiAssert(() -> {
+            View page = paperV15(screen), meter = page.findViewWithTag("today_calorie_bar");
+            View viewport = page.findViewWithTag("today_paper_viewport");
+            View food = viewport.findViewWithTag("day_food_lunch_qa-b7-0");
+            if (!"今日热量已达标～".contentEquals(todayTextV7(meter, "today_calorie_title")) ||
+                    !"645 / 600 kcal".contentEquals(todayTextV7(meter, "today_energy")))
+                throw new Exception("Reached goal lost its text or real total");
+            android.widget.TextView title = meter.findViewWithTag("today_calorie_title");
+            android.widget.TextView amount = meter.findViewWithTag("today_energy");
+            for (android.widget.TextView label : new android.widget.TextView[]{title, amount}) {
+                if (label.getLineCount() != 1 || label.getLayout().getLineEnd(0) < label.length()
+                        || label.getLayout().getLineWidth(0) > label.getWidth() + 1)
+                    throw new Exception("Goal summary text clipped or wrapped: " + label.getText());
+            }
+            View track = meter.findViewWithTag("today_calorie_progress");
+            if (((Number) ownField(track, "fraction")).floatValue() != 1f)
+                throw new Exception("Reached progress is not full");
+            Rect bounds = screenRect(viewport);
+            if (food == null || !bounds.contains(screenRect(food)) ||
+                    !bounds.contains(screenRect(food.findViewWithTag("day_entry_energy"))))
+                throw new Exception("First food is clipped in the compact window: "+
+                        (food == null ? "missing" : screenRect(food)) + " inside " + bounds);
+            assertHomeSpacingV7(screen);
+            calorieRect[0] = screenRect(meter);
+            if (compact) {
+                ViewGroup fourth = viewport.findViewWithTag("day_food_lunch_qa-b7-3");
+                for (View part : new View[]{fourth.getChildAt(0), fourth.findViewWithTag("day_entry_label"),
+                        fourth.findViewWithTag("day_entry_energy")}) {
+                    if (!bounds.contains(screenRect(part)))
+                        throw new Exception("Fourth food content is clipped: " + screenRect(part) + " inside " + bounds);
+                }
+            } else {
+                android.widget.ScrollView scroll = viewport.findViewWithTag("today_paper_scroll");
+                if (!scroll.canScrollVertically(1)) throw new Exception("Later food cannot be reached");
+                scroll.scrollTo(0, scroll.getChildAt(0).getHeight());
+                if (!calorieRect[0].equals(screenRect(meter))) throw new Exception("Calorie strip moved with food scroll");
+                View last = viewport.findViewWithTag("day_food_lunch_qa-b7-3");
+                if (!bounds.contains(screenRect(last)))
+                    throw new Exception("Last food cannot be revealed: " + screenRect(last) + " inside " + bounds);
+                scroll.scrollTo(0, 0);
+            }
+            assertRenderPure(screen, prefs, before);
+        });
+        screenshotNowV15("v064b12-" + mode + "-home");
+        Rect[] corner = {null};
+        uiAssert(() -> corner[0] = screenRect(paperV15(screen).findViewWithTag("today_more")));
+        gestureScreenV20 = screen;
+        try {
+            float x = corner[0].right - PaperComponents.dp(context, 16);
+            float y = corner[0].top + PaperComponents.dp(context, 22);
+            long down = android.os.SystemClock.uptimeMillis();
+            pointerV15(down, MotionEvent.ACTION_DOWN, x, y);
+            pointerV15(down, MotionEvent.ACTION_UP, x, y);
+        } finally {
+            gestureScreenV20 = null;
+        }
+        waitForIdleSync();
+        String edit = dialogTextsV20(screen);
+        if (!edit.contains("当天记录") || edit.contains("编辑")) throw new Exception("Wrong meal picker title: " + edit);
+        uiAssert(() -> {
+            View window = dialogRootV15("day_meal_choices");
+            ViewGroup choices = window.findViewWithTag("day_meal_choices");
+            if (choices.getChildCount() != 4) throw new Exception("Expected four meal choices");
+            Rect box = screenRect(window);
+            float pitch = choices.getWidth() / 4f;
+            for (int i = 0; i < 4; i++) {
+                android.widget.TextView option = (android.widget.TextView) choices.getChildAt(i);
+                float center = box.exactCenterX() + pitch * (i - 1.5f);
+                Rect hit = screenRect(option);
+                android.graphics.drawable.RippleDrawable button = (android.graphics.drawable.RippleDrawable) option.getBackground();
+                Rect circle = button.getDrawable(0).getBounds();
+                if (circle.width() != circle.height() || circle.width() < PaperComponents.dp(context, 42)
+                        || Math.abs(circle.centerX() - option.getWidth() / 2) > 1)
+                    throw new Exception("Meal border is not centered and circular: " + circle);
+                if (!"早午晚夜".substring(i,i+1).contentEquals(option.getText())
+                        || !option.isClickable() || hit.height() < PaperComponents.dp(context, 48)
+                        || Math.abs(hit.exactCenterX() - center) > 1.5f
+                        || hit.centerY() != screenRect(choices).centerY())
+                    throw new Exception("Meal alignment: " + option.getText() + " " + hit + " in " + box);
+            }
+        });
+        screenshotNowV15("v064b12-" + mode + "-meals");
+        if (!clickLocalTextV20(screen, "午")) throw new Exception("Lunch cannot be opened");
+        settleV15();
+        if (!dialogTextsV20(screen).contains("午餐记录") || !clickLocalTextV20(screen, "完成"))
+            throw new Exception("Wrong meal editor");
+        settleV15();
+
+        uiAssert(() -> {
+            if (!paperV15(screen).findViewWithTag("today_calorie_bar").performClick())
+                throw new Exception("Calorie dialog is unreachable");
+        });
+        settleV15();
+        uiAssert(() -> {
+            View popup = caloriePopupV9(), title = popup.findViewWithTag("day_calorie_title");
+            View energy = popup.findViewWithTag("day_nutrition_energy");
+            View entry = popup.findViewWithTag("day_nutrition_goal"), done = popup.findViewWithTag("day_nutrition_done");
+            if (!"今日热量".contentEquals(todayTextV7(popup, "day_calorie_title"))
+                    || !"645 / 600".contentEquals(todayTextV7(popup, "day_nutrition_energy"))
+                    || !todayTextV7(popup, "day_calorie_assessment").toString().contains("45")
+                    || visibleText(popup).contains("蛋白质")
+                    || popup.findViewWithTag("daily_calorie_goal_body").isShown()
+                    || energy.getTop() - title.getBottom() != done.getTop() - entry.getBottom())
+                throw new Exception("Collapsed calorie dialog contains extra content or unequal gaps");
+        });
+        screenshotNowV15("v064b12-" + mode + "-calories");
+        uiAssert(() -> caloriePopupV9().findViewWithTag("day_nutrition_goal").performClick());
+        settleV15();
+        uiAssert(() -> {
+            View popup = caloriePopupV9();
+            if (!popup.findViewWithTag("daily_calorie_goal_body").isShown())
+                throw new Exception("Goal editing failed to expand");
+            if (popup.findViewWithTag("day_nutrition_done").isShown())
+                throw new Exception("Done remained visible in goal editor");
+        });
+        // The IME can send a second resize when its font-size banner appears.
+        waitForGoalLayoutV11();
+        screenshotNowV15("v064b12-" + mode + "-edit");
+        uiAssert(() -> {
+            View popup = caloriePopupV9();
+            Rect window = new Rect();
+            popup.getWindowVisibleDisplayFrame(window);
+            for (String tag : new String[]{"daily_calorie_goal_input", "daily_calorie_goal_cancel", "daily_calorie_goal_save"}) {
+                View action = popup.findViewWithTag(tag);
+                Rect visible = new Rect();
+                if (!window.contains(screenRect(action)) || !action.getGlobalVisibleRect(visible)
+                        || visible.height() < action.getHeight() - 1)
+                    throw new Exception("Keyboard or dialog covered " + tag + " " + screenRect(action) + " in " + window);
+            }
+            ((android.widget.EditText) popup.findViewWithTag("daily_calorie_goal_input")).setText("2000");
+            popup.findViewWithTag("daily_calorie_goal_save").performClick();
+        });
+        settleV15();
+        uiAssert(() -> {
+            View popup = caloriePopupV9();
+            if (!"645 / 2000".contentEquals(todayTextV7(popup, "day_nutrition_energy"))
+                    || !todayTextV7(popup, "day_calorie_assessment").toString().contains("32%")
+                    || !popup.findViewWithTag("day_nutrition_done").isShown()
+                    || !popup.findViewWithTag("day_calorie_title").isShown()
+                    || popup.findViewWithTag("daily_calorie_goal_body").isShown())
+                throw new Exception("Saving a goal did not refresh and close the editor");
+            popup.findViewWithTag("day_nutrition_done").performClick();
+        });
+        settleV15();
+        uiAssert(() -> {
+            if (!pagerV15(screen).animateToDate(yesterday)) throw new Exception("Cannot select the earlier date");
+        });
+        settleV15();
+        uiAssert(() -> {
+            View meter = paperV15(screen).findViewWithTag("today_calorie_bar");
+            if (!"300 / 2000 kcal".contentEquals(todayTextV7(meter, "today_energy")) ||
+                    todayTextV7(meter, "today_calorie_title").toString().contains("今日"))
+                throw new Exception("Earlier date showed today's calories");
+            assertRenderPure(screen, prefs, before);
+        });
+        swipeHomeSummaryV8(screen, false);
+        uiAssert(() -> {
+            View card = paperV15(screen).findViewWithTag("today_nutrition_card");
+            if (!card.isShown() || !"碳水 —".contentEquals(todayTextV7(card, "today_nutrition_carbs"))
+                    || !"蛋白质 —".contentEquals(todayTextV7(card, "today_nutrition_protein"))
+                    || !previousKey.equals(field(screen, "homeDateKey")))
+                throw new Exception("Earlier date reused today's nutrition");
+            if (!pagerV15(screen).animateToDate(today)) throw new Exception("Cannot return to today");
+        });
+        settleV15();
+        View meter = paperV15(screen).findViewWithTag("today_calorie_bar");
+        if (!meter.isShown()) swipeHomeSummaryV8(screen, true);
+        swipeHomeSummaryV8(screen, false);
+        uiAssert(() -> {
+            View page = paperV15(screen), card = page.findViewWithTag("today_nutrition_card");
+            if (!card.isShown() || page.findViewWithTag("today_calorie_bar").isShown()
+                    || page.findViewWithTag("today_week_report").isShown()
+                    || !"碳水 166 g".contentEquals(todayTextV7(card, "today_nutrition_carbs"))
+                    || !"蛋白质 46 g".contentEquals(todayTextV7(card, "today_nutrition_protein"))
+                    || !key.equals(field(screen, "homeDateKey")))
+                throw new Exception("Left swipe did not reveal today's carbs and protein independently");
+        });
+        screenshotNowV15("v064b12-" + mode + "-nutrition-card");
+        uiAssert(() -> paperV15(screen).findViewWithTag("today_nutrition_card").performClick());
+        settleV15();
+        String points = dialogTextsV20(screen);
+        for (String value : new String[]{"今日营养", "166 g", "46 g", "脂肪", "26 g", "膳食纤维", "14 g", "钠", "1150 mg"}) {
+            if (!points.contains(value)) throw new Exception("Day nutrition missing " + value + ": " + points);
+        }
+        if (points.contains("kcal") || points.contains("每日目标"))
+            throw new Exception("Day nutrition repeated the calorie dialog");
+        uiAssert(() -> assertNutrientSpacingV12());
+        screenshotNowV15("v064b12-" + mode + "-nutrition-detail");
+        if (!clickLocalTextV20(screen, "完成")) throw new Exception("Cannot dismiss day nutrition");
+        settleV15();
+        swipeHomeSummaryV8(screen, true);
+        uiAssert(() -> {
+            if (!paperV15(screen).findViewWithTag("today_calorie_bar").isShown()
+                    || !key.equals(field(screen, "homeDateKey")))
+                throw new Exception("Right swipe did not restore calories for the same day");
+        });
+
+        swipeHomeSummaryV8(screen, true);
+        uiAssert(() -> {
+            View page = paperV15(screen);
+            if (!page.findViewWithTag("today_week_report").isShown() || page.findViewWithTag("today_calorie_bar").isShown())
+                throw new Exception("Week did not replace the daily slide in the same capsule");
+        });
+        screenshotNowV15("v064b12-" + mode + "-week-card");
+        int weeklyCalories = HomeCalendarDates.key(HomeCalendarDates.monday(today)).compareTo(previousKey) <= 0 ? 945 : 645;
+        ActivityMonitor monitor = addMonitor(FoodWeeklyActivity.class.getName(), null, false);
+        uiAssert(() -> paperV15(screen).findViewWithTag("today_week_report").performClick());
+        Activity weekly = waitForMonitorWithTimeout(monitor, 5000);
+        if (weekly == null) throw new Exception("Missing weekly activity");
+        settleV15();
+        uiAssert(() -> {
+            assertWeekCardsV12(weekly, false);
+            String report = visibleText(weekly.getWindow().getDecorView());
+            if (!report.contains("这一周的味道") || !report.contains("本周已记录热量")
+                    || !report.contains(weeklyCalories + " kcal") || !report.contains("166 g")
+                    || !report.contains("1150 mg"))
+                throw new Exception("Weekly totals or nutrient details are wrong: " + report);
+        });
+        screenshotNowV15("v064b12-" + mode + "-week");
+        uiAssert(weekly::finish);
+        settleV15();
+        uiAssert(() -> invoke(screen, "showTab", new Class[]{int.class, boolean.class}, 1, false));
+        settleV15();
+        uiAssert(() -> {
+            View footprints = ((RootPagePager) field(screen, "rootPager")).page(1);
+            if (!footprints.isShown() || footprints.findViewWithTag("footprints_title") == null
+                    || ((Number) field(screen, "currentTab")).intValue() != 1
+                    || visibleText(footprints).contains("这一周的味道"))
+                throw new Exception("Weekly entry was not removed from Footprints");
+        });
+        screenshotNowV15("v064b12-" + mode + "-footprints");
+        if (requests.get() != 0) throw new Exception("Home layout attempted external requests");
+        Bundle result = new Bundle();
+        result.putString("stream", "PASS Beta12 " + mode + ": fit and equal gaps, bowl and changing single line, "
+                + "fold tap, calorie-only dialog and goal save, both local swipes, date-specific macros and details, "
+                + "single capsule with weekly totals. HTTP(S)=0.\n");
+        finish(Activity.RESULT_OK, result);
+    }
+
+    private void assertNutrientSpacingV12() throws Exception {
+        ViewGroup body = dialogRootV15("day_nutrients").findViewWithTag("day_nutrients");
+        View title = body.getChildAt(0), rows = body.getChildAt(1), done = body.getChildAt(2);
+        if (((ViewGroup) rows).getChildCount() != 5 || rows.getTop() - title.getBottom() <= 0
+                || rows.getTop() - title.getBottom() != done.getTop() - rows.getBottom())
+            throw new Exception("Asymmetric day nutrition spacing");
+
+        Context context = body.getContext();
+        int[] heading = cutoutTextInkV065((android.widget.TextView) title);
+        int[] action = cutoutTextInkV065((android.widget.TextView) done);
+        Rect panel = screenRect(body);
+        int above = heading[0] - panel.top, below = panel.bottom - action[1];
+        if (Math.min(above, below) <= 0 || Math.abs(above - below) > PaperComponents.dp(context, 1))
+            throw new Exception("Day nutrition outer text gaps differ: " + above + "/" + below);
+        int beforeTable = screenRect(rows).top - heading[1], afterTable = action[0] - screenRect(rows).bottom;
+        if (Math.min(beforeTable, afterTable) <= 0 || Math.abs(beforeTable - afterTable) > PaperComponents.dp(context, 1))
+            throw new Exception("Day nutrition inner text gaps differ: " + beforeTable + "/" + afterTable);
+        if (!done.isClickable() || !done.isEnabled() || done.getHeight() < PaperComponents.dp(context, 48)
+                || done.getWidth() < PaperComponents.dp(context, 56))
+            throw new Exception("Day nutrition lost its Done touch target");
+    }
+
+    private void assertWeekCardsV12(Activity weekly, boolean empty) throws Exception {
+        ViewGroup cards = weekly.getWindow().getDecorView().findViewWithTag("weekly_cards");
+        if (cards == null || cards.getChildCount() != (empty ? 3 : 4))
+            throw new Exception("Weekly report card count mismatch");
+        int last = 0;
+        int gap = cards.getPaddingLeft();
+        for (int i = 0; i < cards.getChildCount(); i++) {
+            View card = cards.getChildAt(i);
+            if (card.getTop() - last != gap || card.getLeft() != gap || cards.getWidth() - card.getRight() != gap
+                    || card.getBackground() == null || card.getHeight() == 0)
+                throw new Exception("Weekly report card spacing or bounds differ at " + i);
+            last = card.getBottom();
+        }
+        for (FoodUi.Nutrient nutrient : FoodUi.Nutrient.values()) {
+            View row = cards.findViewWithTag("weekly_" + nutrient.key);
+            if (row == null || !visibleText(row).contains(nutrient.label) || empty && !visibleText(row).contains("—"))
+                throw new Exception("Missing weekly nutrient " + nutrient.label);
+        }
+        if ((cards.findViewWithTag("weekly_empty") != null) != empty)
+            throw new Exception("Incorrect weekly empty state");
+    }
+
+    private void weeklyV12(Context context, android.content.SharedPreferences prefs) throws Exception {
+        FoodAnalysisJobService.cancelAll(context);
+        boolean night = "true".equals(args.getString("night"));
+        String mode = night ? "weeknight" : "week";
+        JSONObject settings = new JSONObject().put("decoration", "yellow").put("nightMode", night)
+                .put("apiEnabled", false).put("foodAutoAnalyze", false).put("autoCloudSync", false);
+        if (!PrivateProfileStore.write(context, settings)) throw new Exception("Cannot prepare weekly profile");
+        String date = HomeCalendarDates.key(Calendar.getInstance());
+        JSONObject manual = new JSONObject().put(date,
+                new JSONObject().put("manualCaloriesOverride", true).put("manualCaloriesTotal", 495));
+        for (boolean empty : new boolean[]{true, false}) {
+            String before = empty ? "{}" : manual.toString();
+            if (!prefs.edit().putString(NutritionStore.DAYS, before).commit())
+                throw new Exception("Cannot seed weekly fixture");
+            Activity report = startActivitySync(new Intent(context, FoodWeeklyActivity.class)
+                    .putExtra(FoodWeeklyActivity.CALENDAR_WEEK, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            settleV15();
+            uiAssert(() -> {
+                assertWeekCardsV12(report, empty);
+                View view = report.getWindow().getDecorView();
+                if (!empty && (!visibleText(view).contains("495 kcal")
+                        || !visibleText(view.findViewWithTag("weekly_proteinG")).contains("—")))
+                    throw new Exception("Manual energy lost or missing nutrients invented");
+                if (!before.equals(prefs.getString(NutritionStore.DAYS, null)))
+                    throw new Exception("Weekly report mutated diary");
+            });
+            screenshotNowV15("v064b12-" + mode + (empty ? "-empty" : "-manual"));
+            uiAssert(report::finish);
+            waitForIdleSync();
+        }
+        Bundle result = new Bundle();
+        result.putString("stream", "PASS Beta12 " + mode + " empty and manual reports, spacing and unknown nutrients.\n");
+        finish(Activity.RESULT_OK, result);
+    }
+
+    private void interactiveHomeV064b10(Context context, android.content.SharedPreferences prefs) throws Exception {
+        FoodAnalysisJobService.cancelAll(context);
+        java.util.concurrent.atomic.AtomicInteger requests = denyNetworkV22();
+        boolean night = "true".equals(args.getString("night"));
+        String theme = night ? "night" : "day";
+        JSONObject profile = new JSONObject().put("dailyCalorieGoal", 2000).put("decoration", "yellow")
+                .put("nightMode", night).put("footprintLayout", "expanded").put("foodRecognitionOnboardingSeen", true)
+                .put("seenAnnouncementVersion", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName);
+        Calendar cursor = Calendar.getInstance();
+        String key = HomeCalendarDates.key(cursor);
+        JSONObject diary = new JSONObject();
+        for (int i = 0; i < 42; i++) {
+            diary.put(HomeCalendarDates.key(cursor), new JSONObject().put("favorite", i % 4 == 0)
+                    .put("lunch", new JSONObject().put("text", "番茄鸡蛋饭"))
+                    .put("manualCaloriesOverride", true).put("manualCaloriesTotal", 495));
+            cursor.add(Calendar.DATE, -1);
+        }
+        String original = diary.toString();
+        if (!PrivateProfileStore.write(context, profile)
+                || !prefs.edit().putString(NutritionStore.DAYS, original).commit())
+            throw new Exception("Motion fixture unavailable");
+        MainActivity screen = (MainActivity) startActivitySync(new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        settleV15();
+        gestureScreenV20 = screen;
+        try {
+            Rect[] bounds = {null};
+            uiAssert(() -> {
+                View page = paperV15(screen);
+                View card = page.findViewWithTag("today_calorie_bar");
+                android.widget.TextView heading = card.findViewWithTag("today_calorie_title");
+                Rect glyphs = new Rect();
+                String title = heading.getText().toString();
+                heading.getPaint().getTextBounds(title, 0, title.length(), glyphs);
+                int above = screenRect(heading).top + heading.getBaseline() + glyphs.top - screenRect(card).top;
+                int below = screenRect(card).bottom - screenRect(card.findViewWithTag("today_calorie_progress")).bottom;
+                if (Math.abs(above - below) > 2) throw new Exception("Unbalanced ink/track margins " + above + "/" + below);
+                bounds[0] = screenRect(card);
+            });
+            screenshotNowV15("v064b12-" + theme + "-summary");
+            Rect area = bounds[0];
+            float x = area.exactCenterX(), y = area.exactCenterY();
+            long swipe = android.os.SystemClock.uptimeMillis();
+            pointerV15(swipe, MotionEvent.ACTION_DOWN, x + area.width() * .25f, y);
+            movesV15(swipe, x + area.width() * .25f, y, x - area.width() * .25f, y, 6);
+            uiAssert(() -> {
+                View page = paperV15(screen);
+                ViewGroup summary = page.findViewWithTag("today_summary_pager");
+                View calories = summary.findViewWithTag("today_calorie_bar");
+                View nutrition = summary.findViewWithTag("today_nutrition_card");
+                Rect first = screenRect(calories), second = screenRect(nutrition);
+                if (summary.getBackground() != null || calories.getBackground() == null || nutrition.getBackground() == null
+                        || calories.getElevation() <= 0 || !calories.isShown() || !nutrition.isShown()
+                        || first.left >= area.left || first.right > second.left - PaperComponents.dp(context, 10)
+                        || second.left >= area.right || visibleText(nutrition).contains("›"))
+                    throw new Exception("Whole capsules did not travel apart: " + first + " / " + second);
+            });
+            waitForIdleSync();
+            screenshotNowV15("v064b12-" + theme + "-half");
+            pointerV15(swipe, MotionEvent.ACTION_CANCEL, x - area.width() * .25f, y);
+            settleV15();
+            // Reverse before the spring settles, then cancel a second drag.
+            gestureSwipeV10(x + area.width() * .34f, y, x - area.width() * .34f, y, 5, false);
+            Thread.sleep(65);
+            gestureSwipeV10(x - area.width() * .24f, y, x + area.width() * .24f, y, 5, false);
+            settleV15();
+            assertSlideV10(screen, key, "today_calorie_bar");
+            gestureSwipeV10(x, y, x + area.width() * .37f, y, 4, true);
+            settleV15();
+            assertSlideV10(screen, key, "today_calorie_bar");
+            gestureSwipeV10(x, y, x - area.width() * .14f, y, 3, false);
+            settleV15();
+            assertSlideV10(screen, key, "today_nutrition_card");
+            gestureSwipeV10(x, y, x + area.width() * .38f, y, 5, false);
+            settleV15();
+            assertSlideV10(screen, key, "today_calorie_bar");
+            long tap = android.os.SystemClock.uptimeMillis();
+            pointerV15(tap, MotionEvent.ACTION_DOWN, x, y);
+            pointerV15(tap, MotionEvent.ACTION_UP, x, y);
+            settleV15();
+            uiAssert(() -> {
+                View popup = caloriePopupV9();
+                if (!"495 / 2000".contentEquals(todayTextV7(popup, "day_nutrition_energy")))
+                    throw new Exception("Touch opened wrong slide");
+                popup.findViewWithTag("day_nutrition_done").performClick();
+            });
+            settleV15();
+
+            Rect full = screenRect(screen.getWindow().getDecorView());
+            float verticalX = full.width() * .44f;
+            uiAssert(() -> invoke(screen, "showTab", new Class[]{int.class, boolean.class}, 1, true));
+            gestureSwipeV10(verticalX, full.height() * .73f, verticalX, full.height() * .33f, 9, false);
+            settleV15();
+            uiAssert(() -> {
+                android.widget.ScrollView scroll = (android.widget.ScrollView) invoke(screen, "currentPageScroll", new Class[]{});
+                if (scroll.getScrollY() < PaperComponents.dp(context, 28))
+                    throw new Exception("Lost first vertical swipe after tab switch");
+                View star = ((RootPagePager) field(screen, "rootPager")).page(1).findViewWithTag("footprints_favorites");
+                if (star instanceof android.widget.TextView || !star.isClickable()
+                        || !"查看收藏记录".contentEquals(star.getContentDescription()))
+                    throw new Exception("Missing accessible favorite star");
+            });
+            screenshotNowV15("v064b12-" + theme + "-shelf");
+            favoriteSlideV11(screen, true);
+            screenshotNowV15("v064b12-" + theme + "-favorites");
+            favoriteSlideV11(screen, false);
+            uiAssert(() -> {
+                if (!"footprints".equals(invoke(screen, "settingsSurfaceKey", new Class[]{})))
+                    throw new Exception("Favorite return lost its owner");
+                if (((android.widget.ScrollView) invoke(screen, "currentPageScroll", new Class[]{})).getScrollY() == 0)
+                    throw new Exception("Favorite return lost shelf scroll");
+            });
+            rootTabV063b5(screen, 3);
+            settingsExpansionV12(screen, "setting_row_其他设置", "preferences", theme);
+            settingsExpansionV12(screen, "setting_row_震动", "vibration", theme);
+            settingsExpansionV12(screen, null, "preferences", theme);
+            uiAssert(() -> {
+                if (!"preferences".equals(invoke(screen, "settingsSurfaceKey", new Class[]{})))
+                    throw new Exception("Nested settings return failed");
+                assertRenderPure(screen, prefs, original);
+            });
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            settleV15();
+            waitOuterNavigationV063b5(screen);
+            aboutIconsV13(screen, theme);
+            uiAssert(() -> assertRenderPure(screen, prefs, original));
+        } finally {
+            gestureScreenV20 = null;
+        }
+        if (requests.get() != 0) throw new Exception("Motion scenario attempted HTTP");
+        Bundle result = new Bundle();
+        result.putString("stream", "PASS Beta12 " + theme + ": optical centering, interrupted swipe, cancel, "
+                + "short fling, tap, first shelf swipe during tab arrival, favorite star and scroll return, "
+                + "nested settings transitions, reachable About icons, unchanged diary. HTTP(S)=0.\n");
+        finish(Activity.RESULT_OK, result);
+    }
+
+    private View revealAboutRowV13(MainActivity screen, String title) throws Exception {
+        View row = setting((View) field(screen, "content"), title);
+        if (row == null || !row.isShown() || !row.isClickable() || !row.isEnabled())
+            throw new Exception("Missing About option " + title);
+        // Allow room for the floating navigation bar when scrolling to a low row.
+        row.requestRectangleOnScreen(new Rect(0, 0, row.getWidth(), row.getHeight() + PaperComponents.dp(screen, 100)), true);
+        Rect visible = new Rect();
+        if (!row.getGlobalVisibleRect(visible) || visible.height() != row.getHeight() || visible.width() != row.getWidth())
+            throw new Exception("Cannot scroll to the full About option " + title + ": " + visible);
+        return row;
+    }
+
+    private void aboutIconsV13(MainActivity screen, String theme) throws Exception {
+        uiAssert(() -> {
+            if (!revealAboutRowV13(screen, "关于该软件").performClick())
+                throw new Exception("Cannot open About from Me");
+        });
+        settleV15();
+        waitOuterNavigationV063b5(screen);
+        uiAssert(() -> {
+            if (!"about".equals(invoke(screen, "settingsSurfaceKey", new Class[]{})))
+                throw new Exception("About did not open");
+            for (String title : new String[]{"检测更新", "GitHub"}) {
+                View row = revealAboutRowV13(screen, title);
+                View icon = row.findViewWithTag("settings_row_icon");
+                boolean update = "检测更新".equals(title);
+                if (icon == null || !icon.isShown() || icon.getAlpha() < .99f || icon instanceof android.widget.TextView
+                        || !(update ? "update" : "github").equals(ownField(icon, "type")))
+                    throw new Exception("Wrong About icon for " + title);
+                cleanGlyph(icon, screen);
+                Bitmap image = renderViewV26(icon);
+                try {
+                    int w = image.getWidth(), h = image.getHeight();
+                    boolean center = Color.alpha(image.getPixel(w / 2, h / 2)) > 32;
+                    boolean leftEar = Color.alpha(image.getPixel((int) (w * .30f), (int) (h * .30f))) > 32;
+                    if (center != update || (!update && !leftEar))
+                        throw new Exception("Missing upgrade arrow or GitHub outline: " + title);
+                } finally {
+                    image.recycle();
+                }
+            }
+        });
+        waitForIdleSync();
+        screenshotNowV15("v064b12-" + theme + "-about");
+    }
+
+    private void favoriteSlideV11(MainActivity screen, boolean opening) throws Exception {
+        ViewGroup host = (ViewGroup) field(screen, "content");
+        View old = host.getChildAt(0);
+        int[] middle = {0};
+        boolean[] seamless = {true};
+        android.view.ViewTreeObserver.OnDrawListener draws = () -> {
+            View next = host.getChildAt(0);
+            if (next == null || next == old || next.getWidth() == 0) return;
+            float dx = next.getTranslationX();
+            if (Math.abs(dx) < 1 || Math.abs(dx) >= host.getWidth() - 1) return;
+            middle[0]++;
+            seamless[0] &= (dx > 0) == opening && old.getAlpha() == 1f && next.getAlpha() == 1f
+                    && Math.abs(Math.abs(dx - old.getTranslationX()) - host.getWidth()) <= 1f;
+        };
+        uiAssert(() -> host.getViewTreeObserver().addOnDrawListener(draws));
+        try {
+            if (opening) openSheetV10(screen, "footprints_favorites", "favorites");
+            else {
+                sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+                settleV15();
+                waitOuterNavigationV063b5(screen);
+            }
+            if (!seamless[0] || android.animation.ValueAnimator.areAnimatorsEnabled() && middle[0] < 3)
+                throw new Exception("Favorites movement discontinuous: " + opening + " frames=" + middle[0]);
+        } finally {
+            uiAssert(() -> host.getViewTreeObserver().removeOnDrawListener(draws));
+        }
+    }
+
+    private void bookMotionV064b11(Context context, android.content.SharedPreferences prefs) throws Exception {
+        getUiAutomation();
+        FoodAnalysisJobService.cancelAll(context);
+        java.util.concurrent.atomic.AtomicInteger requests = denyNetworkV22();
+        String date = HomeCalendarDates.key(Calendar.getInstance());
+        JSONObject day = new JSONObject().put("favorite", true)
+                .put("lunch", fixtureMealV063b4(context, "lunch", Color.rgb(219,149,55)))
+                .put("dinner", fixtureMealV063b4(context, "dinner", Color.rgb(194,103,69)));
+        String before = new JSONObject().put(date, day).toString();
+        JSONObject settings = new JSONObject().put("decoration", "yellow").put("nightMode", false)
+                .put("apiEnabled", false).put("foodAutoAnalyze", false).put("foodPhotoConsent", false)
+                .put("bookTransitionMode", "flip").put("bookFlipSoundMode", "soft")
+                .put("foodRecognitionOnboardingSeen", true)
+                .put("seenAnnouncementVersion", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName);
+        if (!PrivateProfileStore.write(context, settings)
+                || !prefs.edit().putString(NutritionStore.DAYS, before).commit())
+            throw new Exception("Book fixture unavailable");
+        MainActivity screen = (MainActivity) startActivitySync(new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        settleV15();
+        JSONArray samples = new JSONArray();
+        gestureScreenV20 = screen;
+        try {
+            for (int kind = 0; kind < 4; kind++) {
+                samples.put(composeBookV063b8(screen, date, kind == 1, kind == 2, kind == 3));
+                writeJsonV063b5("v064b12-books-frames.json", new JSONObject().put("cases", samples));
+            }
+            zeroProgressV063b9(screen, date);
+            uiAssert(() -> assertRenderPure(screen, prefs, before));
+        } finally {
+            gestureScreenV20 = null;
+        }
+        if (requests.get() != 0) throw new Exception("Book motion requested network");
+        Bundle result = new Bundle();
+        result.putString("stream", "PASS Beta12 books: full, reversed, favorites, missing anchor, zero-distance, "
+                + "retained shelf, stable textures, continuous closing, preserved diary. HTTP(S)=0.\n");
+        finish(Activity.RESULT_OK, result);
+    }
+
+    private void assertSlideV10(MainActivity screen, String key, String tag) throws Exception {
+        uiAssert(() -> {
+            ViewGroup summary = paperV15(screen).findViewWithTag("today_summary_pager");
+            View showing = summary.findViewWithTag(tag);
+            if (!key.equals(field(screen, "homeDateKey")) || !showing.isShown()
+                    || Math.abs(showing.getTranslationX()) > 1 || summary.getChildCount() != 3)
+                throw new Exception("Wrong slide after swipe: " + tag);
+        });
+    }
+
+    private void gestureSwipeV10(float x, float y, float endX, float endY, int steps, boolean cancel) throws Exception {
+        long down = android.os.SystemClock.uptimeMillis();
+        pointerV15(down, MotionEvent.ACTION_DOWN, x, y);
+        movesV15(down, x, y, endX, endY, steps);
+        pointerV15(down, cancel ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP, endX, endY);
+    }
+
+    private void settingsExpansionV12(MainActivity screen, String tag, String route, String theme) throws Exception {
+        boolean opening = tag != null;
+        View host = (View) field(screen, "content");
+        int[] moving = {0};
+        boolean[] wrongRoute = {false};
+        Throwable[] failure = {null};
+        java.util.concurrent.CountDownLatch middle = new java.util.concurrent.CountDownLatch(1);
+        android.view.ViewTreeObserver.OnDrawListener observer = () -> {
+            try {
+                PageCrossfade flow = (PageCrossfade) field(screen, "pageCrossfade");
+                if (flow == null || !flow.active()) return;
+                Object session = ownField(ownField(flow, "container"), "current");
+                if (session == null) { wrongRoute[0] = true; return; }
+                if (!Boolean.TRUE.equals(ownField(session, "ready"))) return;
+                if (!Boolean.TRUE.equals(ownField(session, "navigation"))
+                        || !Boolean.valueOf(opening).equals(ownField(session, "opening")))
+                    throw new Exception("Wrong direction or owner for settings transition");
+                RectF start = (RectF) ownField(session, "start");
+                RectF frame = (RectF) ownField(session, "bounds");
+                RectF end = (RectF) ownField(session, "end");
+                float extent = (frame.height() - start.height()) / (end.height() - start.height());
+                if (extent <= .01f || extent >= .99f) return;
+                if (!frame.contains(start) || frame.width() <= start.width() || frame.width() >= end.width())
+                    throw new Exception("Frame does not enclose the option " + start + " / " + frame);
+                moving[0]++;
+                if (extent > .16f && extent < .7f) middle.countDown();
+            } catch (Throwable error) {
+                failure[0] = error;
+                middle.countDown();
+            }
+        };
+        uiAssert(() -> host.getViewTreeObserver().addOnDrawListener(observer));
+        try {
+            if (opening) {
+                uiAssert(() -> {
+                    View option = host.findViewWithTag(tag);
+                    if (option == null || !option.isShown() || !option.performClick())
+                        throw new Exception("Missing " + tag);
+                });
+            } else {
+                sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            }
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                boolean seen = middle.await(3500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (failure[0] != null) throw new Exception("Settings frame probe failed", failure[0]);
+                if (!seen || wrongRoute[0]) throw new Exception("Missing expansion " + route
+                        + " moving=" + moving[0] + " slide=" + wrongRoute[0]);
+                screenshotNowV15("v064b12-" + theme + "-settings-" + (opening ? route : "return"));
+            }
+            settleV15();
+            waitOuterNavigationV063b5(screen);
+            uiAssert(() -> {
+                if (failure[0] != null) throw new Exception("Settings frame probe failed", failure[0]);
+                if (android.animation.ValueAnimator.areAnimatorsEnabled() && moving[0] < 3)
+                    throw new Exception("Too few drawn expansion frames: " + moving[0]);
+                View page = ((ViewGroup) host).getChildAt(0);
+                if (!route.equals(invoke(screen, "settingsSurfaceKey", new Class[]{}))
+                        || page.getAlpha() != 1f || page.getTranslationX() != 0)
+                    throw new Exception("Settings did not finish at " + route);
+            });
+        } finally {
+            uiAssert(() -> {
+                host.getViewTreeObserver().removeOnDrawListener(observer);
+            });
+        }
+    }
+
+    private void openSheetV10(MainActivity screen, String tag, String route) throws Exception {
+        uiAssert(() -> {
+            View item = screen.getWindow().getDecorView().findViewWithTag(tag);
+            if (item == null || !item.isShown() || !item.performClick())
+                throw new Exception("Missing navigation target " + tag);
+            PageCrossfade flow = (PageCrossfade) field(screen, "pageCrossfade");
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                Object transition = ownField(flow, "image");
+                if (transition == null || ownField(transition, "bitmap") != null || !flow.settingsActive())
+                    throw new Exception("Expected a live settings transition for " + tag);
+            }
+        });
+        waitOuterNavigationV063b5(screen);
+        uiAssert(() -> {
+            if (!route.equals(invoke(screen, "settingsSurfaceKey", new Class[]{})))
+                throw new Exception("Navigation failed for " + route);
+            View incoming = ((ViewGroup) field(screen, "content")).getChildAt(0);
+            if (incoming.getAlpha() != 1f || incoming.getTranslationX() != 0)
+                throw new Exception("Incoming settings page did not settle");
+        });
+    }
+
+    private void waitForGoalLayoutV11() throws Exception {
+        long end = android.os.SystemClock.uptimeMillis() + 3500;
+        Rect previous = new Rect();
+        int stable = 0;
+        while (android.os.SystemClock.uptimeMillis() < end && stable < 3) {
+            Rect frame = new Rect();
+            uiAssert(() -> {
+                View popup = caloriePopupV9();
+                Rect window = new Rect();
+                popup.getWindowVisibleDisplayFrame(window);
+                Rect actions = screenRect(popup.findViewWithTag("daily_calorie_goal_save"));
+                if (window.contains(actions) && !popup.isLayoutRequested()) frame.set(actions);
+            });
+            stable = !frame.isEmpty() && previous.equals(frame) ? stable + 1 : 0;
+            previous.set(frame);
+            Thread.sleep(60);
+        }
+    }
+
+    private View caloriePopupV9() throws Exception {
+        for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+            View popup = window.findViewWithTag("day_nutrition_summary");
+            if (popup != null && popup.isShown()) return popup;
+        }
+        throw new Exception("Missing calorie dialog");
+    }
+
+    private void swipeHomeSummaryV8(MainActivity screen, boolean right) throws Exception {
+        Rect[] area = {null};
+        uiAssert(() -> area[0] = screenRect(paperV15(screen).findViewWithTag("today_summary_pager")));
+        Rect bounds = area[0];
+        float start = bounds.left + bounds.width() * (right ? .22f : .78f);
+        float end = bounds.left + bounds.width() * (right ? .78f : .22f), y = bounds.exactCenterY();
+        gestureScreenV20 = screen;
+        try {
+            long down = android.os.SystemClock.uptimeMillis();
+            pointerV15(down, MotionEvent.ACTION_DOWN, start, y);
+            movesV15(down, start, y, end, y, 6);
+            pointerV15(down, MotionEvent.ACTION_UP, end, y);
+        } finally {
+            gestureScreenV20 = null;
+        }
+        settleV15();
+    }
+
+    private CharSequence todayTextV7(View parent, String tag) throws Exception {
+        View view = parent.findViewWithTag(tag);
+        if (!(view instanceof android.widget.TextView)) throw new Exception("Missing " + tag);
+        return ((android.widget.TextView) view).getText();
+    }
+
+    private void assertHomeSpacingV7(MainActivity activity) throws Exception {
+        View decor = activity.getWindow().getDecorView(), page = paperV15(activity);
+        View header = decor.findViewWithTag("today_header"), calendar = decor.findViewWithTag("home_calendar");
+        View meter = page.findViewWithTag("today_summary_pager"), paper = page.findViewWithTag("today_paper_viewport");
+        View week = page.findViewWithTag("today_week_report");
+        if (header == null || calendar == null || meter == null || week == null || paper == null)
+            throw new Exception("Missing home layout");
+        Rect top = screenRect(header), dates = screenRect(calendar), summary = screenRect(meter), food = screenRect(paper);
+        Rect visible = new Rect();
+        decor.getWindowVisibleDisplayFrame(visible);
+        int topGap = top.top - visible.top;
+        ComposeBottomBar dock = (ComposeBottomBar) field(activity, "composeBottomBar");
+        View more = paper.findViewWithTag("today_more");
+        if (((ViewGroup) header).getChildCount() != 1 || more == null
+                || !food.contains(screenRect(more)) || header.findViewWithTag("today_date_pick") != null ||
+                topGap < 0 || topGap > PaperComponents.dp(activity, 18) ||
+                dates.top - top.bottom > PaperComponents.dp(activity, 8) ||
+                Math.abs(summary.top - dates.bottom - PaperComponents.dp(activity, 18)) > 1 ||
+                week.getParent() != meter || week.isShown() ||
+                Math.abs(food.top - summary.bottom - (summary.top - dates.bottom)) > 1 ||
+                Math.abs(food.top - summary.bottom - (dock.contentTopOnScreen() - food.bottom)) > 1 ||
+                food.bottom > dock.contentTopOnScreen() - PaperComponents.dp(activity, 6) ||
+                ((ViewGroup) paper).findViewWithTag("today_energy") != null)
+            throw new Exception("Home spacing or calories/food separation is invalid: " +
+                    topGap + " / " + top + " / " + dates + " / " + summary + " / " + food);
+    }
+
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -8935,6 +10221,12 @@ public final class UpgradeSmoke extends Instrumentation {
             // override that new fixture or permit a real service request.
             if(!c.getSharedPreferences(PrivateProfileStore.PRIVATE_PREFS,0).edit().clear().commit())throw new Exception("Cannot reset isolated QA private settings fixture");
             if(args!=null&&Arrays.asList("offline-v22","prepare-offline-v22","download-online-v22").contains(args.getString("scenario")))throw new IllegalArgumentException("Retired recognition QA scenario");
+            if(args!=null&&"food-groups-v064b4".equals(args.getString("scenario"))){foodPhotoGroupsV064(c,p);return;}
+            if(args!=null&&"food-arrangement-v064b5".equals(args.getString("scenario"))){foodArrangementV064(c,p);return;}
+            if(args!=null&&"home-summary-v064b12".equals(args.getString("scenario"))){homeCaloriesV064(c,p);return;}
+            if(args!=null&&"interactions-v064b12".equals(args.getString("scenario"))){interactiveHomeV064b10(c,p);return;}
+            if(args!=null&&"weekly-v064b12".equals(args.getString("scenario"))){weeklyV12(c,p);return;}
+            if(args!=null&&"books-v064b12".equals(args.getString("scenario"))){bookMotionV064b11(c,p);return;}
             if(args!=null&&"revision-v063b10".equals(args.getString("scenario"))){revisionV063b10(c,p);return;}
             if(args!=null&&"revision-v063b9".equals(args.getString("scenario"))){revisionV063b9(c,p);return;}
             if(args!=null&&"revision-v063b8".equals(args.getString("scenario"))){revisionV063b8(c,p);return;}
@@ -8991,6 +10283,7 @@ public final class UpgradeSmoke extends Instrumentation {
             if(args!=null&&"progress-v13".equals(args.getString("scenario"))){progressV13(c,p);return;}
             if(args!=null&&"minimal-dialogs-v11".equals(args.getString("scenario"))){minimalDialogs(c,p);return;}
             if(args!=null&&"refinements-v9".equals(args.getString("scenario"))){refinementsV9(c,p);return;}
+            if(args!=null&&"held-subject-v13".equals(args.getString("scenario"))){heldSubjectV13(c);return;}
             if(args!=null&&"cutout-quality".equals(args.getString("scenario"))){cutoutQuality(c);return;}
             if(args!=null&&"capture-live".equals(args.getString("scenario"))){internalCaptureFlow(c,p,false);return;}
             if(args!=null&&"capture-gallery".equals(args.getString("scenario"))){internalCaptureFlow(c,p,true);return;}

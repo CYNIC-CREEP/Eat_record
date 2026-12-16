@@ -264,8 +264,10 @@ Assert-Ok "zipalign"
 Assert-Ok "apksigner"
 Copy-Item $SignedApk $FinalApk -Force
 
-$Size = [math]::Round((Get-Item $FinalApk).Length / 1MB, 3)
-if ($Size -gt 300) { throw "APK exceeds 300 MiB budget: $Size MiB" }
+$ApkBytes = (Get-Item $FinalApk).Length
+$Size = [math]::Round($ApkBytes / 1MB, 3)
+if ($ApkBytes -gt 200000000) { throw "APK exceeds 200 MB budget: $ApkBytes bytes" }
+if ($ApkBytes -gt 180000000) { Write-Warning "APK is approaching the 200 MB budget: $ApkBytes bytes" }
 $CheckZip = [System.IO.Compression.ZipFile]::OpenRead($FinalApk)
 try {
     foreach ($Entry in $VisionEntries) {
@@ -285,7 +287,7 @@ try {
         throw 'Unexpected legacy model or ONNX source in APK'
     }
 } finally { $CheckZip.Dispose() }
-Write-Host "Built $FinalApk ($Size MB)"
+Write-Host "Built $FinalApk ($Size MiB)"
 
 if (-not $NoUpload) {
     $UploadScript = Join-Path $ProjectRoot "scripts\upload-lanzou.ps1"

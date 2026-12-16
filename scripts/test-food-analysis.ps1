@@ -10,6 +10,21 @@ $Cp="$JsonJar;$AndroidJar"
 & javac -encoding UTF-8 --release 8 -cp $Cp -d $TestDir `
     (Join-Path $Root 'src\com\eatrecord\app\FoodAnalysisResult.java') `
     (Join-Path $Root 'src\com\eatrecord\app\NutritionStore.java') `
+    (Join-Path $Root 'src\com\eatrecord\app\TodayCalories.java') `
+    (Join-Path $Root 'src\com\eatrecord\app\TodayEmptyGreeting.java') `
+    (Join-Path $Root 'tests\TodayCaloriesTest.java') `
+    (Join-Path $Root 'src\com\eatrecord\app\FoodPhotos.java') `
+    (Join-Path $Root 'src\com\eatrecord\app\FoodArrangement.java') `
+    (Join-Path $Root 'tests\FoodArrangementTest.java') `
+    (Join-Path $Root 'src\com\eatrecord\app\FoodMaskCleanup.java') `
+    (Join-Path $Root 'tests\FoodMaskCleanupTest.java') `
+    (Join-Path $Root 'tests\FoodPhotoGroupsTest.java') `
+    (Join-Path $Root 'src\com\eatrecord\app\FoodImageIO.java') `
+    (Join-Path $Root 'src\com\eatrecord\app\FoodSourceCopy.java') `
+    (Join-Path $Root 'src\com\eatrecord\app\FoodPhotoPreview.java') `
+    (Join-Path $Root 'tests\FoodSourceCopyTest.java') `
+    (Join-Path $Root 'tests\FoodPreviewSelectionTest.java') `
+    (Join-Path $Root 'src\com\eatrecord\app\DiaryJson.java') `
     (Join-Path $Root 'src\com\eatrecord\app\DiaryProjectionIndex.java') `
     (Join-Path $Root 'tests\DiaryProjectionIndexTest.java') `
     (Join-Path $Root 'src\com\eatrecord\app\MealTime.java') `
@@ -43,6 +58,7 @@ $Cp="$JsonJar;$AndroidJar"
     (Join-Path $Root 'src\com\eatrecord\app\AppearanceMode.java') `
     (Join-Path $Root 'src\com\eatrecord\app\ApiVisionPolicy.java') `
     (Join-Path $Root 'src\com\eatrecord\app\AppDownloadClient.java') `
+    (Join-Path $Root 'src\com\eatrecord\app\AppUpdateFeed.java') `
     (Join-Path $Root 'src\com\eatrecord\app\AppUpdateCheck.java') `
     (Join-Path $Root 'src\com\eatrecord\app\UiTokens.java') `
     (Join-Path $Root 'tests\ThemeTokensTest.java') `
@@ -87,6 +103,23 @@ $Cp="$JsonJar;$AndroidJar"
     (Join-Path $Root 'tests\ProfilePrivacyTest.java') `
     (Join-Path $Root 'tests\BackupReliabilityTest.java')
 if($LASTEXITCODE -ne 0){throw 'Food tests compilation failed'}
+& java -cp "$TestDir;$Cp" com.eatrecord.app.TodayCaloriesTest
+if($LASTEXITCODE -ne 0){throw 'Today calorie status and greeting tests failed'}
+& java -cp "$TestDir;$Cp" com.eatrecord.app.FoodMaskCleanupTest
+if($LASTEXITCODE -ne 0){throw 'Food alpha cleanup tests failed'}
+& java -cp "$TestDir;$Cp" com.eatrecord.app.FoodPhotoGroupsTest
+if($LASTEXITCODE -ne 0){throw 'Food photo group tests failed'}
+& java -cp "$TestDir;$Cp" com.eatrecord.app.FoodArrangementTest
+if($LASTEXITCODE -ne 0){throw 'Food arrangement tests failed'}
+& java -cp "$TestDir;$Cp" com.eatrecord.app.FoodPreviewSelectionTest
+if($LASTEXITCODE -ne 0){throw 'Food photo preview tests failed'}
+$PhotoFixture=Join-Path $Root 'tests\food-cutout\images\tart-front.jpg'
+if(Test-Path -LiteralPath $PhotoFixture){
+    & java -cp "$TestDir;$Cp" com.eatrecord.app.FoodSourceCopyTest $PhotoFixture
+}else{
+    & java -cp "$TestDir;$Cp" com.eatrecord.app.FoodSourceCopyTest
+}
+if($LASTEXITCODE -ne 0){throw 'Food original-copy tests failed'}
 & java -cp "$TestDir;$Cp" com.eatrecord.app.MealTimeTest
 if($LASTEXITCODE -ne 0){throw 'Local meal-time tests failed'}
 & java -cp "$TestDir;$Cp" com.eatrecord.app.DiaryProjectionIndexTest

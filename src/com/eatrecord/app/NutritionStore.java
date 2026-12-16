@@ -36,10 +36,7 @@ public final class NutritionStore {
         if (a != null) for (int i = 0; i < a.length(); i++) {
             JSONObject item = a.optJSONObject(i);
             if (item == null) continue;
-            for (String k : new String[]{"sourcePhoto", "cutoutFile"}) {
-                String name = item.optString(k, "");
-                if (safeName(name) && !out.contains(name)) out.add(name);
-            }
+            for (String file : FoodPhotos.media(item)) if (!out.contains(file)) out.add(file);
         }
         return out;
     }
@@ -141,8 +138,7 @@ public final class NutritionStore {
         JSONArray items = meal == null ? null : meal.optJSONArray("foodItems");
         for (int i = 0; items != null && i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
-            if (item != null && (file.equals(item.optString("sourcePhoto"))
-                    || file.equals(item.optString("cutoutFile")))) return item;
+            if (FoodPhotos.angle(item, file) != null) return item;
         }
         return null;
     }
@@ -163,13 +159,18 @@ public final class NutritionStore {
      * in-flight nutrition request remain valid. A deleted item is never reconstructed here.
      */
     public static boolean rotateDisplayLeft(Context context, String date, String key, String id) {
+        return rotateDisplayLeft(context, date, key, id, "");
+    }
+
+    static boolean rotateDisplayLeft(Context context, String date, String key, String id, String file) {
         if (context == null || id == null || id.isEmpty()) return false;
         synchronized (LOCK) {
             SharedPreferences prefs = context.getSharedPreferences(PREFS, 0);
             JSONObject days = read(prefs, DAYS), item = find(meal(days, date, key), id);
-            if (item == null) return false;
+            JSONObject angle = file.isEmpty() ? FoodPhotos.cover(item) : FoodPhotos.angle(item, file);
+            if (angle == null) return false;
             try {
-                item.put("displayRotation", leftDisplayRotation(displayRotation(item)));
+                angle.put("displayRotation", leftDisplayRotation(displayRotation(angle)));
                 return prefs.edit().putString(DAYS, days.toString()).commit();
             } catch (JSONException ignored) { return false; }
         }

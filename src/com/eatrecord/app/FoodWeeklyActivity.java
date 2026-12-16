@@ -10,97 +10,328 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
-/** Read-only seven-day report. Missing days are gaps, never zero intake. */
+/** Read-only nutrition report. Missing days remain gaps in either reporting range. */
 public final class FoodWeeklyActivity extends Activity {
-    private final SimpleDateFormat format=new SimpleDateFormat("yyyy-MM-dd",Locale.CHINA);
+    static final String CALENDAR_WEEK = "calendarWeek";
+    private final SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT);
+    private final SimpleDateFormat shortDate = new SimpleDateFormat("M月d日", Locale.CHINA);
+    private static final String[] WEEKDAYS = {"日", "一", "二", "三", "四", "五", "六"};
     private Calendar end;
-    private boolean night;
-    private JSONObject days;
-    private int dp(float n){return PaperComponents.dp(this,n);}
-    private TextView text(String value,float size,boolean bold){return PaperComponents.text(this,value,size,UiTokens.ink(night),bold);}
-    @Override public void onCreate(Bundle state){
-        super.onCreate(state);end=Calendar.getInstance();
-        String key=state==null?getIntent().getStringExtra("date"):state.getString("date");
-        try{end.setTime(format.parse(key));}catch(Exception ignored){}
-        if(format.format(end.getTime()).compareTo(format.format(new Date()))>0)end=Calendar.getInstance();
+    private boolean night, calendarWeek;
+    private String diary;
+    private Map<String, int[]> spans;
+    private JSONObject legacyDays;
+
+    private int dp(float value) { return PaperComponents.dp(this, value); }
+
+    private TextView text(String value, float size, boolean bold) {
+        return PaperComponents.text(this, value, size, UiTokens.ink(night), bold);
     }
-    @Override protected void onResume(){super.onResume();render();}
-    @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("date",format.format(end.getTime()));}
-    private void render(){
-        SharedPreferences prefs=getSharedPreferences(NutritionStore.PREFS,0);
-        days=NutritionStore.read(prefs,NutritionStore.DAYS);JSONObject profile=NutritionStore.read(prefs,NutritionStore.PROFILE);
-        UiTokens.configure(profile.optString("decoration","yellow"));
-        night=AppearanceMode.isNight(profile,
-            (android.content.res.Resources.getSystem().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES);
-        setTheme(night?R.style.AppNightTheme:R.style.AppDayTheme);
-        getWindow().setStatusBarColor(UiTokens.paper(night));getWindow().setNavigationBarColor(UiTokens.paper(night));
-        getWindow().getDecorView().setSystemUiVisibility(night?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(UiTokens.paper(night));
-        root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(0,insets.getSystemWindowInsetTop(),0,insets.getSystemWindowInsetBottom());return insets;});
-        LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);header.setPadding(dp(12),dp(8),dp(20),dp(8));
-        TextView back=text("‹",30,false);back.setGravity(Gravity.CENTER);back.setContentDescription("返回");back.setOnClickListener(v->finish());header.addView(back,new LinearLayout.LayoutParams(dp(48),dp(48)));
-        TextView title=text("这一周的味道",22,true);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));root.addView(header);
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout page=new LinearLayout(this);page.setOrientation(1);page.setPadding(dp(24),dp(8),dp(24),dp(32));scroll.addView(page);
-        Calendar first=(Calendar)end.clone();first.add(Calendar.DATE,-6);
-        LinearLayout range=new LinearLayout(this);range.setGravity(Gravity.CENTER_VERTICAL);
-        TextView prev=text("‹",24,false);prev.setGravity(Gravity.CENTER);prev.setContentDescription("前七天");prev.setOnClickListener(v->{end.add(Calendar.DATE,-7);render();});range.addView(prev,new LinearLayout.LayoutParams(dp(48),dp(48)));
-        TextView dates=text(format.format(first.getTime()).substring(5)+" — "+format.format(end.getTime()).substring(5),15,true);dates.setGravity(Gravity.CENTER);range.addView(dates,new LinearLayout.LayoutParams(0,-2,1));
-        boolean canNext=format.format(end.getTime()).compareTo(format.format(new Date()))<0;
-        TextView next=text("›",24,false);next.setGravity(Gravity.CENTER);next.setAlpha(canNext?1:.25f);next.setContentDescription("后七天");next.setEnabled(canNext);
-        next.setOnClickListener(v->{end.add(Calendar.DATE,7);if(format.format(end.getTime()).compareTo(format.format(new Date()))>0)end=Calendar.getInstance();render();});range.addView(next,new LinearLayout.LayoutParams(dp(48),dp(48)));page.addView(range);
-        int recorded=0,macroDays=0,total=0;double protein=0,carbs=0,fat=0;
-        int[] calories=new int[7];boolean[] present=new boolean[7];String[] labels=new String[7];JSONObject[] nutrition=new JSONObject[7];
-        for(int i=0;i<7;i++){
-            Calendar cursor=(Calendar)first.clone();cursor.add(Calendar.DATE,i);String date=format.format(cursor.getTime());
-            JSONObject day=days.optJSONObject(date),n=NutritionStore.totals(day);nutrition[i]=n;labels[i]=date.substring(5);
-            present[i]=n.optInt("count")>0||(day!=null&&(day.optBoolean("manualCaloriesOverride")||day.optInt("calories")>0));
-            calories[i]=FoodUi.displayCalories(day);
-            if(present[i]){recorded++;total+=calories[i];}
-            if(n.optInt("count")>0){macroDays++;protein+=n.optDouble("proteinG");carbs+=n.optDouble("carbsG");fat+=n.optDouble("fatG");}
-        }
-        if(recorded==0){
-            LinearLayout empty=new LinearLayout(this);empty.setOrientation(1);empty.setGravity(Gravity.CENTER);empty.setPadding(dp(12),dp(72),dp(12),dp(64));
-            TextView heading=text("本周暂无营养数据",20,true);heading.setTag("weekly_empty");empty.addView(heading);
-            TextView hint=text("记录餐图并完成营养识别，\n或填写热量后，就能在这里看到分析。",14,false);hint.setTextColor(UiTokens.secondary(night));hint.setGravity(Gravity.CENTER);hint.setPadding(0,dp(14),0,0);empty.addView(hint);page.addView(empty);
-        }else{
-            LinearLayout summary=PaperComponents.card(this,night);
-            summary.addView(text("记录日平均热量",13,false));summary.addView(text(Math.round(total/(double)recorded)+" kcal",30,true));
-            summary.addView(text("已记录 "+recorded+" / 7 天 · 无记录日期不计入均值",12,false));page.addView(summary);
-            TextView section=text("七日热量趋势",17,true);section.setPadding(0,dp(28),0,dp(14));page.addView(section);
-            page.addView(new Trend(this,calories,present,labels),new LinearLayout.LayoutParams(-1,dp(180)));
-            if(macroDays>0){
-                LinearLayout macros=PaperComponents.card(this,night);macros.addView(text("日均营养素",17,true));
-                macros.addView(text("碳水  "+FoodUi.format(carbs/macroDays)+" g\n蛋白质  "+FoodUi.format(protein/macroDays)+" g\n脂肪  "+FoodUi.format(fat/macroDays)+" g",15,false));
-                macros.addView(text("仅统计 "+macroDays+" 天含结构化营养素的记录",12,false));page.addView(macros);
-            }
-            TextView detail=text("每日记录",17,true);detail.setPadding(0,dp(28),0,dp(8));page.addView(detail);
-            for(int i=0;i<7;i++){
-                LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);line.setPadding(0,dp(12),0,dp(12));
-                line.addView(text(labels[i],14,false),new LinearLayout.LayoutParams(0,-2,1));
-                TextView number=text(present[i]?calories[i]+" kcal":"未记录",14,present[i]);if(!present[i])number.setTextColor(UiTokens.secondary(night));line.addView(number);page.addView(line);
-            }
-            TextView note=text("以上仅统计已记录餐食，不能代表全天实际摄入。AI 营养值为估算，手动热量仍优先显示。",12,false);note.setTextColor(UiTokens.secondary(night));note.setPadding(0,dp(20),0,0);page.addView(note);
-        }
-        setContentView(root);root.requestApplyInsets();
+
+    private TextView secondary(String value) {
+        return PaperComponents.text(this, value, 13, UiTokens.secondary(night), false);
     }
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        calendarWeek = state == null ? getIntent().getBooleanExtra(CALENDAR_WEEK, false) : state.getBoolean(CALENDAR_WEEK);
+        String date = state == null ? getIntent().getStringExtra("date") : state.getString("date");
+        end = Calendar.getInstance();
+        if (date != null) {
+            try { end.setTime(format.parse(date)); }
+            catch (java.text.ParseException ignored) { }
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        Calendar today = Calendar.getInstance();
+        if ((calendarWeek && !getIntent().hasExtra("date")) || end.after(today)) end = today;
+        SharedPreferences prefs = getSharedPreferences(NutritionStore.PREFS, 0);
+        JSONObject profile = NutritionStore.read(prefs, NutritionStore.PROFILE);
+        UiTokens.configure(profile.optString("decoration", "yellow"));
+        night = AppearanceMode.isNight(profile, (android.content.res.Resources.getSystem().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES);
+        setTheme(night ? R.style.AppNightTheme : R.style.AppDayTheme);
+        getWindow().setStatusBarColor(UiTokens.paper(night));
+        getWindow().setNavigationBarColor(UiTokens.paper(night));
+        getWindow().getDecorView().setSystemUiVisibility(night ? 0
+                : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+
+        String raw = prefs.getString(NutritionStore.DAYS, "{}");
+        if (!raw.equals(diary)) {
+            diary = raw;
+            spans = DiaryJson.valueSpans(diary);
+            legacyDays = spans == null ? NutritionStore.read(prefs, NutritionStore.DAYS) : null;
+        }
+        render();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("date", format.format(end.getTime()));
+        out.putBoolean(CALENDAR_WEEK, calendarWeek);
+    }
+
+    /** Only decode the displayed dates. Keep the old full-object reader for legacy JSON. */
+    private JSONObject readDay(String key) {
+        try {
+            if (legacyDays != null) return legacyDays.optJSONObject(key);
+            int[] bounds = spans.get(key);
+            return bounds == null ? null : new JSONObject(diary.substring(bounds[0], bounds[1]));
+        } catch (JSONException invalid) {
+            return null;
+        }
+    }
+
+    private final class Report {
+        final String[] weekdays = new String[7], dates = new String[7], labels = new String[7];
+        final int[] calories = new int[7];
+        final boolean[] present = new boolean[7];
+        final FoodUi.Nutrient[] nutrients = FoodUi.Nutrient.values();
+        final double[] sums = new double[nutrients.length];
+        final int span;
+        int recorded, macroDays, total;
+
+        Report() {
+            Calendar first = calendarWeek ? HomeCalendarDates.monday(end) : HomeCalendarDates.day(end);
+            if (!calendarWeek) first.add(Calendar.DATE, -6);
+            span = calendarWeek ? ((end.get(Calendar.DAY_OF_WEEK) + 5) % 7) + 1 : 7;
+            Calendar cursor = first;
+            for (int i = 0; i < 7; i++, cursor.add(Calendar.DATE, 1)) {
+                weekdays[i] = WEEKDAYS[cursor.get(Calendar.DAY_OF_WEEK) - 1];
+                dates[i] = Integer.toString(cursor.get(Calendar.DAY_OF_MONTH));
+                labels[i] = shortDate.format(cursor.getTime());
+                if (i >= span) continue;
+                JSONObject day = readDay(format.format(cursor.getTime()));
+                if (day == null) continue;
+                JSONObject totals = NutritionStore.totals(day);
+                boolean measured = totals.optInt("count") > 0;
+                present[i] = measured || day.optBoolean("manualCaloriesOverride") || day.optInt("calories") > 0;
+                if (present[i]) {
+                    calories[i] = FoodUi.displayCalories(day);
+                    total += calories[i];
+                    recorded++;
+                }
+                if (measured) {
+                    macroDays++;
+                    for (int j = 0; j < nutrients.length; j++) sums[j] += totals.optDouble(nutrients[j].key, 0);
+                }
+            }
+        }
+    }
+
+    private void render() {
+        Report report = new Report();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(UiTokens.paper(night));
+        if (android.os.Build.VERSION.SDK_INT >= 29) root.setForceDarkAllowed(false);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(12), dp(8), dp(20), 0);
+        header.addView(arrow("‹", "返回", v -> finish()), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        header.addView(text("这一周的味道", 22, true), new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout page = new LinearLayout(this);
+        page.setTag("weekly_cards");
+        page.setOrientation(LinearLayout.VERTICAL);
+        int space = dp(UiTokens.CARD_GAP);
+        page.setPadding(space, 0, space, space);
+        scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
+
+        addOverview(page, report);
+        addTrend(page, report);
+        addNutrients(page, report);
+        if (report.recorded > 0) addDays(page, report);
+        setContentView(root);
+        root.requestApplyInsets();
+    }
+
+    private TextView arrow(String glyph, String description, View.OnClickListener action) {
+        TextView button = text(glyph, 30, false);
+        button.setGravity(Gravity.CENTER);
+        button.setContentDescription(description);
+        button.setOnClickListener(action);
+        return button;
+    }
+
+    private LinearLayout card(LinearLayout page, String tag) {
+        LinearLayout box = PaperComponents.card(this, night);
+        box.setTag(tag);
+        LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) box.getLayoutParams();
+        params.topMargin = dp(UiTokens.CARD_GAP);
+        page.addView(box, params);
+        return box;
+    }
+
+    private View range(Report report) {
+        String label = report.labels[0];
+        if (report.span > 1) label += " — " + report.labels[report.span - 1];
+        TextView dates = secondary(label);
+        if (calendarWeek) return dates;
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(arrow("‹", "前七天", v -> moveWeek(-7)), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        dates.setGravity(Gravity.CENTER);
+        row.addView(dates, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView next = arrow("›", "后七天", v -> moveWeek(7));
+        next.setEnabled(format.format(end.getTime()).compareTo(format.format(new Date())) < 0);
+        next.setAlpha(next.isEnabled() ? 1f : .25f);
+        row.addView(next, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        return row;
+    }
+
+    private void moveWeek(int days) {
+        end.add(Calendar.DATE, days);
+        if (end.after(Calendar.getInstance())) end = Calendar.getInstance();
+        render();
+    }
+
+    private void addOverview(LinearLayout page, Report report) {
+        LinearLayout box = card(page, "weekly_overview");
+        ((android.graphics.drawable.GradientDrawable) box.getBackground()).setColor(UiTokens.softSurface(night));
+        box.addView(range(report), new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout line = new LinearLayout(this);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        if (report.recorded == 0) {
+            TextView title = text("本周暂无营养数据", 19, true);
+            title.setTag("weekly_empty");
+            body.addView(title);
+        } else {
+            body.addView(secondary(calendarWeek ? "本周已记录热量" : "记录日平均热量"));
+            long value = calendarWeek ? report.total : Math.round(report.total / (double) report.recorded);
+            body.addView(text(value + " kcal", 26, true));
+        }
+        line.addView(body, new LinearLayout.LayoutParams(0, -2, 1));
+        View bowl = PaperComponents.steamingBowl(this, night);
+        bowl.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        line.addView(bowl, new LinearLayout.LayoutParams(dp(66), dp(54)));
+        line.setPadding(0, dp(6), 0, dp(6));
+        box.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        String hint = report.recorded == 0 ? "拍照识别或手填热量，记下第一餐吧。"
+                : "已记录 " + report.recorded + " / " + report.span + " 天";
+        box.addView(secondary(hint));
+    }
+
+    private void addTrend(LinearLayout page, Report report) {
+        LinearLayout box = card(page, "weekly_trend");
+        String title = calendarWeek ? "本周热量趋势" : "七日热量趋势";
+        box.addView(text(title, 17, true));
+        Trend trend = new Trend(report, title);
+        LinearLayout.LayoutParams chart = new LinearLayout.LayoutParams(-1, dp(120));
+        chart.topMargin = dp(12);
+        box.addView(trend, chart);
+    }
+
+    private void addNutrients(LinearLayout page, Report report) {
+        LinearLayout box = card(page, "weekly_nutrients");
+        TextView title = text(calendarWeek ? "本周营养合计" : "日均营养素", 17, true);
+        title.setPadding(0, 0, 0, dp(8));
+        box.addView(title);
+        for (int i = 0; i < report.nutrients.length; i++) {
+            FoodUi.Nutrient nutrient = report.nutrients[i];
+            String amount = "—";
+            if (report.macroDays > 0) {
+                double value = calendarWeek ? report.sums[i] : report.sums[i] / report.macroDays;
+                amount = FoodUi.format(value) + " " + nutrient.unit;
+            }
+            LinearLayout row = PaperComponents.nutrientRow(this, night, nutrient.label, amount);
+            row.setTag("weekly_" + nutrient.key);
+            box.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        if (report.recorded > 0) {
+            String hint = report.macroDays == 0 ? "已记录热量，餐食营养成分待补充。"
+                    : "按 " + report.macroDays + " 天的营养记录统计，识别值为估算。";
+            TextView note = secondary(hint);
+            note.setPadding(0, dp(8), 0, 0);
+            box.addView(note);
+        }
+    }
+
+    private void addDays(LinearLayout page, Report report) {
+        LinearLayout box = card(page, "weekly_days");
+        TextView title = text("每日记录", 17, true);
+        title.setPadding(0, 0, 0, dp(8));
+        box.addView(title);
+        for (int i = 0; i < report.span; i++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(7), 0, dp(7));
+            row.addView(text(report.labels[i] + " · 周" + report.weekdays[i], 14, false),
+                    new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(report.present[i] ? text(report.calories[i] + " kcal", 15, true) : secondary("未记录"));
+            box.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        TextView note = secondary("仅汇总已记录的餐食，手填热量优先。");
+        note.setPadding(0, dp(8), 0, 0);
+        box.addView(note);
+    }
+
     private final class Trend extends View {
-        final int[] values;final boolean[] present;final String[] labels;final Paint paint=new Paint(3);final float max;
-        Trend(Context context,int[] values,boolean[] present,String[] labels){
-            super(context);this.values=values;this.present=present;this.labels=labels;
-            int highest=1;StringBuilder description=new StringBuilder("七日热量趋势。");
-            for(int i=0;i<7;i++){highest=Math.max(highest,values[i]);description.append(labels[i]).append(present[i]?"，"+values[i]+"千卡。":"，未记录。");}
-            max=highest;setContentDescription(description.toString());setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+        private final Report report;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float maximum;
+        private final int trackColor, barColor;
+
+        Trend(Report report, String title) {
+            super(FoodWeeklyActivity.this);
+            this.report = report;
+            paint.setTypeface(AppTypography.typeface(getContext(), false));
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setTextSize(dp(12));
+            barColor = UiTokens.bottomBarAccent(night, UiTokens.navLensTint());
+            trackColor = UiTokens.line(night);
+            int highest = 1;
+            StringBuilder description = new StringBuilder(title);
+            for (int i = 0; i < report.span; i++) {
+                highest = Math.max(highest, report.calories[i]);
+                description.append("。").append(report.labels[i]).append("，")
+                        .append(report.present[i] ? report.calories[i] + " 千卡" : "未记录");
+            }
+            maximum = highest;
+            setContentDescription(description);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         }
-        @Override public void onDraw(Canvas canvas){
-            float cell=getWidth()/7f,bottom=getHeight()-dp(32),height=bottom-dp(22);
-            paint.setTextAlign(Paint.Align.CENTER);paint.setTypeface(AppTypography.typeface(getContext(),false));
-            for(int i=0;i<7;i++){
-                float center=cell*(i+.5f),w=Math.min(dp(24),cell*.55f),h=height*values[i]/max;
-                paint.setColor(present[i]?UiTokens.yellow():UiTokens.line(night));
-                if(present[i])canvas.drawRoundRect(center-w/2,bottom-Math.max(dp(3),h),center+w/2,bottom,dp(6),dp(6),paint);
-                else canvas.drawCircle(center,bottom-dp(2),dp(2),paint);
-                paint.setColor(UiTokens.secondary(night));paint.setTextSize(dp(10));canvas.drawText(labels[i].replaceFirst("^0",""),center,bottom+dp(22),paint);
+
+        @Override protected void onDraw(Canvas canvas) {
+            float cell = getWidth() / 7f;
+            float bottom = getHeight() - dp(44);
+            float radius = Math.min(dp(9), cell * .29f);
+            for (int i = 0; i < 7; i++) {
+                float x = (i + .5f) * cell;
+                boolean future = i >= report.span;
+                paint.setColor(trackColor);
+                paint.setAlpha(future ? 50 : 115);
+                canvas.drawRoundRect(x - radius, 0, x + radius, bottom, radius, radius, paint);
+                if (report.present[i]) {
+                    float height = Math.max(dp(3), bottom * report.calories[i] / maximum);
+                    paint.setColor(barColor);
+                    canvas.drawRoundRect(x - radius, bottom - height, x + radius, bottom, radius, radius, paint);
+                } else if (!future) {
+                    paint.setColor(UiTokens.secondary(night));
+                    paint.setAlpha(100);
+                    paint.setStrokeWidth(dp(1));
+                    canvas.drawLine(x - dp(3), bottom / 2, x + dp(3), bottom / 2, paint);
+                }
+                paint.setColor(UiTokens.secondary(night));
+                if (future) paint.setAlpha(100);
+                canvas.drawText(report.weekdays[i], x, bottom + dp(20), paint);
+                paint.setColor(UiTokens.ink(night));
+                if (future) paint.setAlpha(100);
+                canvas.drawText(report.dates[i], x, bottom + dp(39), paint);
             }
         }
     }

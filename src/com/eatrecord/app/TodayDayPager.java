@@ -2,6 +2,7 @@ package com.eatrecord.app;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -381,7 +382,8 @@ public final class TodayDayPager extends FrameLayout {
             recycleTracker();tracker = VelocityTracker.obtain();trackedTime=Long.MIN_VALUE;track(event);
             todayKey=HomeCalendarDates.key(Calendar.getInstance());
             pointer = event.getPointerId(0);downX = event.getX();downY = event.getY();
-            dragging = false;cancelled = listener != null && !listener.canSwipe();
+            dragging = false;cancelled = listener != null && !listener.canSwipe()
+                    || hitsHorizontalCard(this,event.getRawX(),event.getRawY());
             // Grab the current presentation value, not the old target.
             if (!cancelled && spring.isRunning()) { spring.cancel();destination = 0; }
             if(!cancelled)grabVisibleSheet();
@@ -399,6 +401,35 @@ public final class TodayDayPager extends FrameLayout {
         }
         return dragging;
     }
+
+    /** A gesture that starts on an independent card stays in that card. */
+    static boolean hitsHorizontalCard(View view, float rawX, float rawY) {
+        if (view == null || !view.isShown()) return false;
+        int[] windowOrigin = new int[2];
+        view.getRootView().getLocationOnScreen(windowOrigin);
+        return hitsHorizontalCard(view, rawX, rawY, windowOrigin);
+    }
+
+    private static boolean hitsHorizontalCard(View view, float rawX, float rawY, int[] windowOrigin) {
+        if (!view.isShown()) return false;
+        Rect visible = new Rect();
+        if (!view.getGlobalVisibleRect(visible)
+                || !visible.contains((int) (rawX - windowOrigin[0]), (int) (rawY - windowOrigin[1]))) return false;
+        if (view instanceof TodaySummaryPager) return true;
+        if (view instanceof FoodPhotoDeck) {
+            int[] location = new int[2];
+            view.getLocationOnScreen(location);
+            return ((FoodPhotoDeck) view).containsMediaPoint(rawX - location[0], rawY - location[1]);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                if (hitsHorizontalCard(group.getChildAt(i), rawX, rawY, windowOrigin)) return true;
+            }
+        }
+        return false;
+    }
+
     @Override public boolean onTouchEvent(MotionEvent event) {
         if(!rootActive)return false;
         if(event.getActionMasked()==MotionEvent.ACTION_DOWN)return true;

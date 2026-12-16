@@ -30,6 +30,50 @@ public final class PaperComponents {
         int p=dp(c,20);box.setPadding(p,p,p,p);box.setBackground(rounded(c,night));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(c,14);box.setLayoutParams(lp);return box;
     }
+    static View steamingBowl(Context context, boolean night) {
+        return new View(context) {
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Path path = new Path();
+
+            @Override protected void onDraw(Canvas canvas) {
+                float x = getWidth() * .5f, y = getHeight() * .43f;
+                float unit = Math.min(getWidth() / 110f, getHeight() / 90f);
+                paint.setColor(UiTokens.secondary(night));
+                paint.setAlpha(85);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(1f, unit * 2));
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                path.reset();
+                path.moveTo(x - 35 * unit, y);
+                path.cubicTo(x - 30 * unit, y + 40 * unit, x + 30 * unit, y + 40 * unit, x + 35 * unit, y);
+                path.close();
+                canvas.drawPath(path, paint);
+                for (int i = -1; i <= 1; i++) {
+                    float steam = x + i * 15 * unit;
+                    path.reset();
+                    path.moveTo(steam, y - 9 * unit);
+                    path.cubicTo(steam - 8 * unit, y - 20 * unit, steam + 8 * unit, y - 23 * unit, steam, y - 34 * unit);
+                    canvas.drawPath(path, paint);
+                }
+            }
+        };
+    }
+
+    static LinearLayout nutrientRow(Context context, boolean night, String label, String amount) {
+        LinearLayout row = new LinearLayout(context);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBaselineAligned(false);
+        int gap = dp(context, 7);
+        row.setPadding(0, gap, 0, gap);
+        TextView name = text(context, label, 14, UiTokens.ink(night), false);
+        TextView value = text(context, amount, 16, UiTokens.ink(night), true);
+        name.setIncludeFontPadding(false);
+        value.setIncludeFontPadding(false);
+        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(value, new LinearLayout.LayoutParams(-2, -2));
+        return row;
+    }
+
     public static TextView button(Context c,String title,boolean night,View.OnClickListener click){
         TextView b=text(c,title,15,night?UiTokens.paper(true):Color.WHITE,true);b.setGravity(Gravity.CENTER);
         b.setMinHeight(dp(c,48));b.setPadding(dp(c,14),dp(c,10),dp(c,14),dp(c,10));
@@ -181,6 +225,8 @@ public final class PaperComponents {
     }
     public static final class Paper extends Drawable {
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);private final boolean night;private final float density;private final int plainTop;
+        private float[] dots = new float[0];
+        private int dotCoordinates;
         public Paper(Context c,boolean n){this(c,n,0);}
         public Paper(Context c,boolean n,int plainTop){night=n;density=c.getResources().getDisplayMetrics().density;this.plainTop=Math.max(0,plainTop);}
         @Override public void draw(Canvas c){
@@ -193,7 +239,24 @@ public final class PaperComponents {
             p.setColor(night?Color.argb(24,177,153,124):Color.argb(38,181,155,120));p.setStrokeWidth(density*.5f);
             for(float y=b.top+28*density;y<b.bottom;y+=32*density)if(y>=b.top+plainTop)c.drawLine(b.left+18*density,y,b.right-18*density,y,p);
             p.setColor(night?Color.argb(15,220,200,170):Color.argb(17,144,113,77));
-            for(int y=b.top;y<b.bottom;y+=17)if(y>=b.top+plainTop)for(int x=b.left+(y%19);x<b.right;x+=23)c.drawPoint(x,y,p);
+            if (dotCoordinates > 0) c.drawPoints(dots, 0, dotCoordinates, p);
+        }
+
+        @Override protected void onBoundsChange(Rect bounds) {
+            // Keep the same paper grain in a single drawing command, even during page captures.
+            dotCoordinates = 0;
+            if (bounds.isEmpty()) return;
+            int rows = (bounds.height() + 16) / 17;
+            int columns = (bounds.width() + 22) / 23;
+            int capacity = rows * columns * 2;
+            if (dots.length < capacity) dots = new float[capacity];
+            for (int y = bounds.top; y < bounds.bottom; y += 17) {
+                if (y < bounds.top + plainTop) continue;
+                for (int x = bounds.left + Math.floorMod(y, 19); x < bounds.right; x += 23) {
+                    dots[dotCoordinates++] = x;
+                    dots[dotCoordinates++] = y;
+                }
+            }
         }
         @Override public void setAlpha(int alpha){} @Override public void setColorFilter(ColorFilter filter){}
         @Override public int getOpacity(){return PixelFormat.OPAQUE;}

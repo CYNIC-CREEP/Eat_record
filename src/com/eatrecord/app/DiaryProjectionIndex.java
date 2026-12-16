@@ -2,7 +2,6 @@ package com.eatrecord.app;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
-import org.json.JSONTokener;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -34,7 +33,7 @@ final class DiaryProjectionIndex {
     void update(String source) {
         String raw=source==null?"{}":source;
         if(raw.equals(previous))return;
-        Map<String,int[]> slices=daySlices(raw);
+        Map<String,int[]> slices=DiaryJson.valueSpans(raw);
         if(slices==null){raw="{}";slices=Collections.emptyMap();}
         Set<String> removed=new HashSet<String>(entries.keySet());
         for(Map.Entry<String,int[]> item:slices.entrySet()){
@@ -80,42 +79,5 @@ final class DiaryProjectionIndex {
         if(byMeal==null||byMeal.length()==0)return nonempty(day.optJSONArray("diningMethods"));
         for(String key:NutritionStore.MEALS)if(nonempty(byMeal.optJSONArray(key)))return true;
         return false;
-    }
-    /** Scan one JSON object, respecting quoted braces, escaped keys and nested arrays/objects. */
-    private static Map<String,int[]> daySlices(String raw){
-        try{
-            Map<String,int[]> out=new HashMap<String,int[]>();int cursor=space(raw,0);
-            if(cursor>=raw.length()||raw.charAt(cursor++)!='{')return null;
-            cursor=space(raw,cursor);
-            while(cursor<raw.length()&&raw.charAt(cursor)!='}'){
-                int keyStart=cursor,keyEnd=quotedEnd(raw,keyStart);
-                String key=(String)new JSONTokener(raw.substring(keyStart,keyEnd)).nextValue();
-                cursor=space(raw,keyEnd);if(raw.charAt(cursor++)!=':')return null;
-                int start=space(raw,cursor),end=valueEnd(raw,start);out.put(key,new int[]{start,end});
-                cursor=space(raw,end);if(raw.charAt(cursor)==',')cursor=space(raw,cursor+1);else break;
-            }
-            if(cursor>=raw.length()||raw.charAt(cursor)!='}'||space(raw,cursor+1)!=raw.length())return null;
-            return out;
-        }catch(Exception invalid){return null;}
-    }
-    private static int space(String raw,int at){while(at<raw.length()&&Character.isWhitespace(raw.charAt(at)))at++;return at;}
-    private static int quotedEnd(String raw,int at){
-        if(raw.charAt(at++)!='"')throw new IllegalArgumentException();
-        while(at<raw.length()){
-            char ch=raw.charAt(at++);if(ch=='"')return at;if(ch=='\\')at++;
-        }
-        throw new IllegalArgumentException();
-    }
-    private static int valueEnd(String raw,int at){
-        if(raw.charAt(at)=='"')return quotedEnd(raw,at);
-        if(raw.charAt(at)!='{'&&raw.charAt(at)!='['){int end=at;while(end<raw.length()&&raw.charAt(end)!=','&&raw.charAt(end)!='}')end++;return end;}
-        int depth=0;
-        for(int i=at;i<raw.length();i++){
-            char ch=raw.charAt(i);
-            if(ch=='"'){i=quotedEnd(raw,i)-1;continue;}
-            if(ch=='{'||ch=='[')depth++;
-            if((ch=='}'||ch==']')&&--depth==0)return i+1;
-        }
-        throw new IllegalArgumentException();
     }
 }

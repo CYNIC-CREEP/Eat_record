@@ -71,10 +71,10 @@ public final class DayFoodEntries {
             for (int i = 0; items != null && i < items.length(); i++) {
                 JSONObject item = items.optJSONObject(i);
                 if (item == null) continue;
-                String source = safeFile(item.optString("sourcePhoto"));
-                String cutout = safeFile(item.optString("cutoutFile"));
-                if (!source.isEmpty()) represented.add(source);
-                if (!cutout.isEmpty()) represented.add(cutout);
+                JSONObject cover = FoodPhotos.cover(item);
+                String source = safeFile(cover.optString("sourcePhoto"));
+                String cutout = safeFile(cover.optString("cutoutFile"));
+                represented.addAll(FoodPhotos.media(item));
                 String title = clean(item.optString("dishName"));
                 JSONObject nutrients = item.optJSONObject("nutrients");
                 double calories = "completed".equals(item.optString("status")) && nutrients != null
@@ -107,6 +107,7 @@ public final class DayFoodEntries {
                 }
             }
         }
+        FoodArrangement.order(day, entries);
         return entries;
     }
 }
