@@ -961,24 +961,20 @@ class ComposeBottomBar(context: Context, private val listener: Listener) : Frame
                     cubicTo(-2.5f*d, 5.6f*d, 2.5f*d, 5.6f*d, 4.4f*d, 2*d)
                 }
                 1 -> {
-                    // Closed journal with a bound left edge, page block and ribbon.
-                    moveTo(-8.7f*d, 8.1f*d)
-                    lineTo(-8.7f*d, -7.2f*d)
-                    cubicTo(-8.7f*d, -9*d, -7.2f*d, -10.5f*d, -5.4f*d, -10.5f*d)
-                    lineTo(7.3f*d, -10.5f*d)
-                    quadTo(8.7f*d, -10.5f*d, 8.7f*d, -9.1f*d)
-                    lineTo(8.7f*d, 5.7f*d)
-                    lineTo(-6.3f*d, 5.7f*d)
-                    cubicTo(-7.6f*d, 5.7f*d, -8.7f*d, 6.8f*d, -8.7f*d, 8.1f*d)
-                    cubicTo(-8.7f*d, 9.4f*d, -7.6f*d, 10.5f*d, -6.3f*d, 10.5f*d)
-                    lineTo(8.7f*d, 10.5f*d)
-                    moveTo(7.3f*d, 5.7f*d)
-                    lineTo(7.3f*d, 10.5f*d)
-                    moveTo(-1.5f*d, -10.5f*d)
-                    lineTo(-1.5f*d, -2.1f*d)
-                    lineTo(1.4f*d, -4.1f*d)
-                    lineTo(4.3f*d, -2.1f*d)
-                    lineTo(4.3f*d, -10.5f*d)
+                    // Closed silhouette with a slightly inset page edge and a single cover seam.
+                    moveTo(-8.6f*d, 7.8f*d)
+                    lineTo(-8.6f*d, -7.1f*d)
+                    quadTo(-8.6f*d, -10.4f*d, -5.3f*d, -10.4f*d)
+                    lineTo(7*d, -10.4f*d)
+                    quadTo(8.6f*d, -10.4f*d, 8.6f*d, -8.8f*d)
+                    lineTo(8.6f*d, 5.2f*d)
+                    cubicTo(7.3f*d, 6.1f*d, 7.3f*d, 9.5f*d, 8.6f*d, 10.4f*d)
+                    lineTo(-6*d, 10.4f*d)
+                    cubicTo(-7.44f*d, 10.4f*d, -8.6f*d, 9.24f*d, -8.6f*d, 7.8f*d)
+                    close()
+                    moveTo(-8.6f*d, 7.8f*d)
+                    cubicTo(-8.6f*d, 6.36f*d, -7.44f*d, 5.2f*d, -6*d, 5.2f*d)
+                    lineTo(8.6f*d, 5.2f*d)
                 }
                 else -> {
                     addCircle(0f, -6.3f*d, 4.1f*d, Path.Direction.CW)

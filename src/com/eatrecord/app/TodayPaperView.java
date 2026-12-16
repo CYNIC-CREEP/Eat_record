@@ -18,6 +18,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -43,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 public final class TodayPaperView extends LinearLayout {
     static final int CONTENT_INSET=22, RULE_INSET=18;
     private static final int GRID_ROW_GAP_DP = 4;
+    private static final int FOLD_DP = 48, FLAP_RADIUS_DP = 16;
     public interface Listener {
         void onFood(String mealKey, JSONObject item);
         void onLegacy(String mealKey);
@@ -127,7 +129,6 @@ public final class TodayPaperView extends LinearLayout {
         foodDrag = new TodayFoodDrag(this,compact,night);
         setOrientation(VERTICAL);
         setTag("today_paper");
-        setPadding(dp(CONTENT_INSET), dp(compact ? 24 : 36), dp(CONTENT_INSET), dp(compact ? 10 : 12));
         setClipToPadding(false);
         setClipChildren(false);
         setBackground(new JournalPaper());
@@ -137,9 +138,14 @@ public final class TodayPaperView extends LinearLayout {
 
     private void addEntries(List<DayFoodEntries.Entry> entries,Map<String,TodayFoodDrag.Card> reusable,
                             Map<String,Preview> previews) {
-        if(entries.isEmpty())addEmptyGuide();
-        if (compact) addGrid(entries,reusable,previews);
-        else for (int i = 0; i < entries.size(); i++) {
+        // Leave extra clearance for the flap above the second column.
+        if (compact && !entries.isEmpty()) addGrid(entries,reusable,previews);
+        int bottom = dp(compact ? 10 : 12);
+        int top = entries.isEmpty() ? bottom : dp(compact && mediaCells.size() < 2 ? 24 : 36);
+        setPadding(dp(CONTENT_INSET), top, dp(CONTENT_INSET), bottom);
+        if (entries.isEmpty()) addEmptyGuide();
+        if (compact || entries.isEmpty()) return;
+        for (int i = 0; i < entries.size(); i++) {
             View row=entryView(entries.get(i),i,reusable,previews);
             LayoutParams params=new LayoutParams(-1,-2);
             params.topMargin=dp(i==0?4:14);
@@ -229,7 +235,10 @@ public final class TodayPaperView extends LinearLayout {
         guide.addView(bowl, new LayoutParams(dp(110), dp(90)));
         emptyMessage = text("", 17, UiTokens.secondary(night));
         emptyMessage.setTag("day_empty_instruction");
-        emptyMessage.setSingleLine(true);
+        emptyMessage.setMaxLines(1);
+        int preferred = Math.max(2, Math.round(emptyMessage.getTextSize()));
+        int minimum = Math.min(preferred - 1, dp(12));
+        emptyMessage.setAutoSizeTextTypeUniformWithConfiguration(minimum, preferred, 1, TypedValue.COMPLEX_UNIT_PX);
         emptyMessage.setEllipsize(TextUtils.TruncateAt.END);
         LayoutParams messageParams = new LayoutParams(-1, -2);
         messageParams.topMargin = dp(8);
@@ -431,7 +440,7 @@ public final class TodayPaperView extends LinearLayout {
             flap.reset();
             if (maximum <= 0f) return;
             float radius = Math.min(dp(42), maximum);
-            float fold = Math.min(dp(43), maximum);
+            float fold = Math.min(dp(FOLD_DP), maximum);
             float crease = right - fold, tip = top + fold;
             edge.moveTo(left + radius, top);
             edge.lineTo(crease, top);
@@ -441,10 +450,11 @@ public final class TodayPaperView extends LinearLayout {
             edge.arcTo(left, top, left + 2 * radius, top + 2 * radius, 180, 90, false);
             edge.close();
 
-            // A 45-degree crease folds the original corner to (crease, tip).
+            // Keep two straight legs even when the sheet itself has a much larger radius.
+            float r = Math.min(dp(FLAP_RADIUS_DP), fold / 3f);
             flap.moveTo(crease, top);
             flap.lineTo(right, tip);
-            flap.lineTo(crease, tip);
+            flap.arcTo(crease, tip - 2 * r, crease + 2 * r, tip, 90, 90, false);
             flap.close();
         }
 
@@ -464,7 +474,8 @@ public final class TodayPaperView extends LinearLayout {
             paint.setColor(night ? Color.argb(19, 220, 199, 170) : Color.argb(28, 175, 148, 115));
             paint.setStrokeWidth(Math.max(.5f, dp(1) * .4f));
             for (float y = bounds.top + dp(38); y < bounds.bottom - dp(18); y += dp(38)) {
-                canvas.drawLine(bounds.left + dp(RULE_INSET), y, bounds.right - dp(RULE_INSET), y, paint);
+                int inset = y < bounds.top + dp(FOLD_DP) ? dp(FOLD_DP + 4) : dp(RULE_INSET);
+                canvas.drawLine(bounds.left + dp(RULE_INSET), y, bounds.right - inset, y, paint);
             }
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(Math.max(1f, dp(1) * .7f));

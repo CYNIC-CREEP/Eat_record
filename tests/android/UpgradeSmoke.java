@@ -9420,11 +9420,26 @@ public final class UpgradeSmoke extends Instrumentation {
                     || empty.findViewWithTag("day_empty_bowl") == null)
                 throw new Exception("Empty paper must show the original bowl and one text view");
             android.widget.TextView message = empty.findViewWithTag("day_empty_instruction");
-            if (message.getLineCount() != 1) throw new Exception("Empty greeting occupies more than one line");
+            if (message.getLineCount() != 1 || message.getLayout().getEllipsisCount(0) != 0)
+                throw new Exception("Empty greeting wrapped or clipped");
+            Rect paper = screenRect(page.findViewWithTag("today_paper_viewport"));
+            Rect bowl = screenRect(empty.findViewWithTag("day_empty_bowl"));
+            int center = (bowl.top + screenRect(message).bottom) / 2;
+            if (Math.abs(center - paper.centerY()) > PaperComponents.dp(context, 1))
+                throw new Exception("Bowl and greeting drifted off the paper center");
             greeting[0] = message.getText().toString();
+            if (compact) message.setText("点右下角的笔，记下喜欢的一餐～");
             assertHomeSpacingV7(first);
             assertRenderPure(first, prefs, original.toString());
         });
+        if (compact) {
+            settleV15();
+            uiAssert(() -> {
+                android.widget.TextView message = paperV15(first).findViewWithTag("day_empty_instruction");
+                if (message.getLineCount() != 1 || message.getLayout().getEllipsisCount(0) != 0)
+                    throw new Exception("Long greeting clipped with a large system font");
+            });
+        }
         screenshotNowV15("v064b12-" + mode + "-empty");
         uiAssert(first::finish);
         waitForIdleSync();
@@ -9507,8 +9522,9 @@ public final class UpgradeSmoke extends Instrumentation {
         uiAssert(() -> corner[0] = screenRect(paperV15(screen).findViewWithTag("today_more")));
         gestureScreenV20 = screen;
         try {
-            float x = corner[0].right - PaperComponents.dp(context, 16);
-            float y = corner[0].top + PaperComponents.dp(context, 22);
+            // Touch the visible paper inside the crease, not the empty outer triangle.
+            float x = corner[0].right - PaperComponents.dp(context, 32);
+            float y = corner[0].top + PaperComponents.dp(context, 32);
             long down = android.os.SystemClock.uptimeMillis();
             pointerV15(down, MotionEvent.ACTION_DOWN, x, y);
             pointerV15(down, MotionEvent.ACTION_UP, x, y);

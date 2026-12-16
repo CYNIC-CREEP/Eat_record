@@ -1,11 +1,11 @@
 {
-    "versionCode": 227,
+    "versionCode": 229,
     "versionName": "0.6.4",
     "apkUrl": "https://github.com/CYNIC-CREEP/Eat_record/releases/download/v0.6.4/EatRecord-0.6.4.apk",
-    "sha256": "e67f3a515289ed97caa059016ae5b90c35f5c4c8db7279413e1ebb6087192953",
+    "sha256": "20da7b7cba72b0bd8c1ad0754abdfd34ea79dbbc48b6b29d249ff6d98bbea100",
     "apkSize": 127433117,
     "notes": [
-        "• 餐纸右上角改为直线折角，点一下即可编辑当天记录。足迹图标换成带书签的合拢书本。",
+        "• 餐纸折角更大，轻点即可编辑当天记录。空白页的碗和问候语居中显示，足迹图标改为合上的书。",
         "• 首页左右滑动可切换热量、当日营养和周报，点开卡片查看详情。",
         "• 同一份食物可以添加多张照片，左右滑动查看，热量只计一次。",
         "• 长按食物可拖动排序，拖到另一份食物中心可合并，解除合并后恢复原记录。",

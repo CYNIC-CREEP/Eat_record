@@ -30,7 +30,7 @@ beta.34起，新导出与云同步均剥离API配置、云会话和上传授权�
 
 ## 版本
 
-当前版本为 **0.6.4**（versionCode 227）。支持同一份食物多图记录、拖动合并与排序、首页热量和营养周报切换。点击餐纸右上角的折角编辑当天记录，点击底栏合上的书本查看足迹。详见[更新说明](RELEASE_NOTES_0.6.4.md)。[发布校验](V064_PUBLISH_REPORT.md) · [GitHub 下载](https://github.com/CYNIC-CREEP/Eat_record/releases/tag/v0.6.4) · [游客下载](https://pan.freefeng.icu/24.Personal/2_EatRecord/0.6.4)
+当前版本为 **0.6.4**（versionCode 229）。支持同一份食物多图记录、拖动合并与排序、首页热量和营养周报切换。点击餐纸右上角的折角编辑当天记录，点击底栏合上的书本查看足迹。详见[更新说明](RELEASE_NOTES_0.6.4.md)。[发布校验](V064_PUBLISH_REPORT.md) · [229 源码](https://github.com/CYNIC-CREEP/Eat_record/tree/v0.6.4-build.229) · [GitHub 下载](https://github.com/CYNIC-CREEP/Eat_record/releases/tag/v0.6.4) · [游客下载](https://pan.freefeng.icu/24.Personal/2_EatRecord/0.6.4)
 
 0.6.0在既有功能上调整餐次文字上下居中并保留左右对齐，修复图片加载中切后台、恢复后可能跳图的边界问题。正式包审查与设备验收见V06_RELEASE_REPORT.md；沿用既有签名覆盖升级。
 
